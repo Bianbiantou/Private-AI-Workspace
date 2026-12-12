@@ -1,8 +1,27 @@
-# Dot 网页工作台
+# Private AI Workspace
+
+这个 Fork 在原有 Dot 工作台上增加了 Codex App Server 直连模式。Debian 13 和 Windows 都可以使用。当前仅供可信的单用户在本机测试，网页没有登录和用户隔离，请勿接入公网或分享给朋友。
+
+## 本机直连
+
+准备 Node.js 24、pnpm 11、Python 3 和已登录的 Codex CLI。首次安装、登录和通过 SSH 在另一台电脑上访问的步骤见 [Debian 使用说明与验收记录](docs/Debian.md)。
+
+~~~sh
+pnpm install --frozen-lockfile
+pnpm build
+pnpm check:codex
+pnpm start:local
+~~~
+
+打开 [Private AI Workspace](http://127.0.0.1:4310/)。任务按顺序交给 Codex，网页显示处理进度和结果。直连模式使用独立的 `data/app-server/`，无需 `config.json`、Dot、命名管道或 Windows 凭据服务。使用 Ctrl+C 停止服务。
+
+运行 `pnpm test` 构建前端并执行离线测试。运行 `pnpm check:codex --live` 会提交两条短消息并验证跨进程续聊，消耗当前 Codex 账户用量。
+
+## 原版 Dot 网页工作台
 
 通过浏览器把消息和附件交给 Dot，由 Dot 转交本机 Codex，再回到网页看回复和下载文件。工作台只保存从这个网页发出的请求及对应回复，客户端继续保存完整对话。
 
-**当前版本是 Windows 本机工作台。** 介绍视频中的 Tailscale 私网访问、访客免网页登录和访客数据隔离属于方案示意，仓库目前没有访客入口、权限管理或多用户隔离。网页没有独立的登录验证，默认只监听回环地址。请在受信任的本机环境使用。
+**以下说明适用于原有 Windows Dot 模式（`pnpm start`）。** 介绍视频中的 Tailscale 私网访问、访客免网页登录和访客数据隔离属于方案示意，仓库目前没有访客入口、权限管理或多用户隔离。网页没有独立的登录验证，默认只监听回环地址。请在受信任的本机环境使用。
 
 ## 能做什么
 
