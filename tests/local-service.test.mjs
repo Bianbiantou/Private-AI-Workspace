@@ -44,6 +44,30 @@ test('直连任务保留对话和轮次编号，附件只在对话目录内处�
   const next = submit();
   await service.tick();
   assert.equal(store.request(next.id).turn_id, 'turn-2');
+  assert.equal(store.taskOverview().usage.tokens, 200);
+  assert.equal(store.taskOverview().usage.conversations, 1);
+  assert.ok(store.request(next.id).started);
+});
+
+test('任务概览只含必要元数据，排队按提交顺序，统计不重复累加', async t => {
+  const {service,store,submit,c} = await fixture(t);
+  assert.equal(store.taskOverview().usage.tokens, null);
+  const first = submit({text:'保密内容'});
+  const secondChat = store.newConversation('对话二','projectless');
+  const second = submit({conversationId:secondChat.id});
+  const third = submit({conversationId:store.newConversation('对话三','projectless').id});
+  store.update(first.id,{status:'sent',turn_id:'private-id',reply:'保密回复'});
+  assert.deepEqual(store.taskOverview().rows.map(r => r.id),[first.id,second.id,third.id]);
+  await service.cancel(second.id);
+  store.recordUsage(c.id, 100);
+  store.recordUsage(c.id, 100);
+  store.recordUsage(secondChat.id, 41);
+  const overview = store.taskOverview();
+  assert.equal(overview.counts.running, 1);
+  assert.equal(overview.counts.queued, 1);
+  assert.equal(overview.usage.tokens, 141);
+  assert.equal(overview.rows[1].id,third.id);
+  assert.doesNotMatch(JSON.stringify(overview), /保密|private-id|payload|uploads/);
 });
 
 test('直连拒绝项目对话、邮件与被改动的附件', async t => {

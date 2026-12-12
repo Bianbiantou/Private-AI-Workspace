@@ -42,6 +42,10 @@ for await (const line of createInterface({input: process.stdin})) {
     const turnId = 'turn-' + ++n;
     const threadId = p.threadId;
     current = {turnId, threadId};
+    const usage = {method: 'thread/tokenUsage/updated', params: {...current, tokenUsage: {total: {totalTokens: n * 100}}}};
+    send(usage);
+    send({...usage, params: {...usage.params, turnId: 'other', tokenUsage:{total:{totalTokens: 1234567}}}});
+    send({...usage, params: {...usage.params, tokenUsage:{total:{totalTokens: -5}}}});
     const delta = {method: 'item/agentMessage/delta', params: {...current, itemId: 'a', delta: '进度'}};
     send({...delta, params: {...delta.params, threadId: 'other'}});
     send({...delta, params: {...delta.params, turnId: 'other'}});
@@ -56,7 +60,8 @@ for await (const line of createInterface({input: process.stdin})) {
     assert.deepEqual(msg, {id: 1, result: {decision: 'decline'}});
     send({method: 'item/completed', params: {...current, item: {id: 'a', type: 'agentMessage', phase: 'commentary', text: '过程'}}});
     send({method: 'item/completed', params: {...current, item: {id: 'b', type: 'agentMessage', phase: 'final_answer', text: '完成'}}});
-    send({method: 'turn/completed', params: {threadId: current.threadId, turn: {id: current.turnId, status: mode === 'fail' ? 'failed' : 'completed', items: []}}});
+    const error = mode === 'fail' ? {message:'sensitive data',codexErrorInfo:{httpConnectionFailed:{httpStatusCode:403}}} : null;
+    send({method: 'turn/completed', params: {threadId: current.threadId, turn: {id: current.turnId, status: error ? 'failed' : 'completed', error, items: []}}});
   } else if (method === 'turn/interrupt') {
     assert.deepEqual(p, current);
     ok({});

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {AppServer, agentText} from './app-server.mjs';
+import {AppServer, agentText, failureReason} from './app-server.mjs';
 import {ChatService, marker} from './service.mjs';
 import {collectReplyFiles} from './assets.mjs';
 
@@ -81,11 +81,11 @@ export class LocalService extends ChatService {
       '附件路径：' + JSON.stringify(names), text].join('\n\n');
   }
 
-  finish(r, cwd, {status, reply, turnId}) {
+  finish(r, cwd, {status, reply, turnId, error}) {
     this.store.update(r.id, {
       status, reply, turn_id: turnId, mail_status: 'skipped',
       assets: JSON.stringify(collectReplyFiles(this.store, r, reply, cwd)),
-      error: status === 'failed' ? 'Codex 执行失败，请检查账户和模型权限。' : ''
+      error: status === 'failed' ? error || failureReason() : ''
     });
   }
 
@@ -105,11 +105,12 @@ export class LocalService extends ChatService {
       if (fs.realpathSync(thread.cwd) !== cwd || thread.status.type === 'active') throw new Error('对话目录或状态异常。');
       if (this.stopping || this.store.request(r.id).status !== 'pending') return;
       if (!c.remote_id) this.store.link(c.id, thread.id);
-      this.store.update(r.id, {status: 'sending'});
+      this.store.update(r.id, {status: 'sending', started: new Date().toISOString()});
       attempted = true;
       const result = await this.client.run({
         threadId: thread.id, model, effort, text,
         onStart: turn_id => this.store.update(r.id, {status: 'sent', turn_id}),
+        onUsage: tokens => this.store.recordUsage(c.id, tokens),
         onDelta: delta => {
           partial += delta;
           if (Date.now() - lastWrite >= 500) {
@@ -147,7 +148,8 @@ export class LocalService extends ChatService {
         turn.items.some(i => i.type === 'userMessage' && i.content[0]?.text?.startsWith(marker(r.id) + '\n')));
       if (match) {
         if (final.has(match.status) && this.store.request(id).status === 'uncertain') {
-          this.finish(r, cwd, {status: match.status, reply: agentText(match.items), turnId: match.id});
+          this.finish(r, cwd, {status: match.status, reply: agentText(match.items), turnId: match.id,
+            error: failureReason(match.error)});
         }
         return;
       }

@@ -3,6 +3,35 @@ import {spawn} from 'node:child_process';
 const terminal = new Set(['completed', 'interrupted', 'failed']);
 const maxLine = 32 * 1024 * 1024;
 
+// Only the server operator can opt in. No proxy URLs from browser requests.
+export function codexEnvironment(env) {
+  const proxy = env.PAW_CODEX_PROXY;
+  if (!proxy) return env;
+  const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(proxy);
+  if (!match || Number(match[1]) > 65535) throw new Error('PAW_CODEX_PROXY 仅接受 http://127.0.0.1:端口。');
+  const local = 'localhost,127.0.0.1,::1';
+  return {...env, HTTP_PROXY: proxy, HTTPS_PROXY: proxy, http_proxy: proxy, https_proxy: proxy,
+    NO_PROXY: local, no_proxy: local};
+}
+
+// Free-form server messages can include URLs, account details or command output.
+export function failureReason(error) {
+  const info = error?.codexErrorInfo;
+  const status = info?.httpConnectionFailed?.httpStatusCode ?? info?.responseStreamConnectionFailed?.httpStatusCode ??
+    info?.responseStreamDisconnected?.httpStatusCode ?? info?.responseTooManyFailedAttempts?.httpStatusCode;
+  if (info === 'unauthorized' || status === 401) return 'Codex 授权无效或已过期，请重新登录。';
+  if (status === 403) return '上游服务拒绝访问（HTTP 403），请检查访问权限和网络环境。';
+  if (info === 'usageLimitExceeded' || info === 'sessionBudgetExceeded') return 'Codex 用量已达上限。';
+  if (info === 'rateLimitExceeded' || status === 429) return '请求受到频率限制，请稍后再试。';
+  if (info === 'modelNotFound') return '所选模型不可用，请更换模型。';
+  if (info === 'contextWindowExceeded') return '对话内容超出上下文上限，请新建对话。';
+  if (info === 'sandboxError') return 'Codex 沙箱执行失败，请检查服务器环境。';
+  if (info === 'serverOverloaded' || (Number.isInteger(status) && status >= 500 && status < 600)) return '上游服务暂时不可用。';
+  if (info?.httpConnectionFailed || info?.responseStreamConnectionFailed || info?.responseStreamDisconnected ||
+      info?.responseTooManyFailedAttempts) return 'Codex 网络连接失败或中断。';
+  return 'Codex 执行失败，请在服务器上检查运行状态。';
+}
+
 export function agentText(items) {
   const messages = items.filter(i => i.type === 'agentMessage');
   const final = messages.filter(i => i.phase === 'final_answer');
@@ -24,7 +53,7 @@ export class AppServer {
     this.rpcTimeout = rpcTimeout;
     this.turnTimeout = turnTimeout;
     const child = this.#child = spawn(command, args, {
-      cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore']
+      cwd, env: codexEnvironment(process.env), windowsHide: true, stdio: ['pipe', 'pipe', 'ignore']
     });
     this.exited = new Promise(resolve => child.once('close', resolve));
     const broken = () => this.close(new Error('Codex 连接中断，执行结果待核对。'));
@@ -170,7 +199,7 @@ export class AppServer {
     return this.#rpc('turn/interrupt', {threadId, turnId});
   }
 
-  async run({threadId, text, model, effort, onStart, onDelta}) {
+  async run({threadId, text, model, effort, onStart, onDelta, onUsage}) {
     if (this.#active) throw new Error('Codex 正在处理另一项任务。');
     const items = new Map(), early = [];
     const done = Promise.withResolvers();
@@ -178,10 +207,13 @@ export class AppServer {
     done.promise.catch(() => {});
     let turnId, timer, grace;
     const notify = (method, p) => {
-      if (!['item/agentMessage/delta', 'item/completed', 'turn/completed'].includes(method)) return;
+      if (!['item/agentMessage/delta', 'item/completed', 'turn/completed', 'thread/tokenUsage/updated'].includes(method)) return;
       if (!turnId) return early.push([method, p]);
       if ((p.turnId ?? p.turn?.id) !== turnId) return;
-      if (method === 'item/agentMessage/delta') {
+      if (method === 'thread/tokenUsage/updated') {
+        const total = p.tokenUsage?.total?.totalTokens;
+        if (Number.isSafeInteger(total) && total >= 0) onUsage?.(total);
+      } else if (method === 'item/agentMessage/delta') {
         const item = items.get(p.itemId) ?? {type: 'agentMessage', text: ''};
         item.text += p.delta;
         items.set(p.itemId, item);
@@ -190,7 +222,9 @@ export class AppServer {
         items.set(p.item.id, p.item);
       } else if (method === 'turn/completed' && terminal.has(p.turn.status)) {
         for (const item of p.turn.items ?? []) if (item.type === 'agentMessage') items.set(item.id, item);
-        done.resolve({turnId, status: p.turn.status, reply: agentText([...items.values()])});
+        const result = {turnId, status: p.turn.status, reply: agentText([...items.values()])};
+        if (p.turn.status === 'failed') result.error = failureReason(p.turn.error);
+        done.resolve(result);
       }
     };
     this.#active = {threadId, notify, reject: done.reject};

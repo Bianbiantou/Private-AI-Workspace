@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
-import {AppServer} from '../app-server.mjs';
+import {AppServer, codexEnvironment, failureReason} from '../app-server.mjs';
 
 const program = join(import.meta.dirname, 'fixtures/app-server.mjs');
 const options = (mode, extra) => ({command: process.execPath, args: [program, mode], ...extra});
@@ -37,7 +37,32 @@ test('策略不符时停止发送，失败轮次不标记成功', async t => {
   const c = await session(t, 'network');
   await assert.rejects(c.thread({cwd: process.cwd()}), /沙箱/);
   const failed = await session(t, 'fail');
-  assert.equal((await failed.run(input)).status, 'failed');
+  const result = await failed.run(input);
+  assert.equal(result.status, 'failed');
+  assert.match(result.error, /HTTP 403/);
+  assert.doesNotMatch(JSON.stringify(result), /sensitive/);
+  assert.match(failureReason({codexErrorInfo: 'usageLimitExceeded'}), /上限/);
+  assert.match(failureReason({codexErrorInfo: 'unauthorized'}), /授权/);
+});
+
+test('仅接受显式设置的本机代理，保留主服务环境', () => {
+  const env = {PATH:'path', HTTPS_PROXY:'unchanged', PAW_CODEX_PROXY:'http://127.0.0.1:7890'};
+  const child = codexEnvironment(env);
+  assert.equal(child.HTTPS_PROXY, env.PAW_CODEX_PROXY);
+  assert.equal(child.http_proxy, env.PAW_CODEX_PROXY);
+  assert.match(child.NO_PROXY, /127.0.0.1/);
+  assert.equal(env.HTTPS_PROXY, 'unchanged');
+  assert.equal(codexEnvironment({PATH:'path'}).HTTPS_PROXY, undefined);
+  for (const value of ['http://127.0.0.1:7890@remote.test','http://host:8080','http://127.0.0.1:65536','http://127.0.0.1:0']) {
+    assert.throws(() => codexEnvironment({PAW_CODEX_PROXY:value}), /PAW_CODEX_PROXY/);
+  }
+});
+
+test('过滤其他轮次或异常的 Token 统计事件', async t => {
+  const c = await session(t);
+  const snapshots = [];
+  await c.run({...input,onUsage: value => snapshots.push(value)});
+  assert.deepEqual(snapshots, [100]);
 });
 
 test('串行执行并等待中断的最终确认', async t => {
