@@ -33,39 +33,42 @@ function label(text, note) {
 }
 function badge(status) { return el('span',states[status], 'badge ' + status); }
 const state = {
-  me:null, view:'files', file:null, sending:false, taskId:null, quota:null, page:0,
+  me:null, view:'files', file:null, sending:false, transfer:null, disconnected:false, taskId:null, quota:null, page:0,
   cursors:[''], more:null, revision:0, events:null, expired:false, detail:null
 };
 let messageTimeout, refreshTimeout, clearRecovery;
 function toast(message) {
-  clearTimeout(messageTimeout);
+  window.clearTimeout(messageTimeout);
   $('toast').textContent = message;
   $('toast').hidden = false;
-  messageTimeout = setTimeout(() => { $('toast').hidden = true; }, 3800);
+  messageTimeout = window.setTimeout(() => { if (!state.expired) $('toast').hidden = true; }, 3800);
 }
 function leave() {
   if (state.expired) return;
   state.expired = true;
   state.events?.close();
+  state.transfer?.abort();
   clearRecovery?.();
   document.body.replaceChildren();
   location.replace('/');
 }
-async function api(path, data, extra = {}) {
+async function api(path, data) {
   const headers = {};
   if (state.me) headers['X-PAW-Session'] = state.me.sessionId;
   const init = {headers};
   if (data !== undefined) {
     init.method = 'POST';
     headers['X-PAW-CSRF'] = state.me.csrf;
-    headers['Content-Type'] = data instanceof File ? 'application/octet-stream' : 'application/json';
-    init.body = data instanceof File ? data : JSON.stringify(data);
+    headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(data);
   }
-  Object.assign(headers,extra);
   const res = await fetch('/api/' + path,init);
   if (res.status === 401) {
     leave();
     throw new Error('请重新登录。');
+  }
+  if (!res.headers.get('content-type')?.startsWith('application/json')) {
+    throw new TypeError('无法连接工作台，请检查网络和私网连接。');
   }
   const response = await res.json();
   if (!res.ok) throw new Error(response.error || '请求失败。');
@@ -120,14 +123,18 @@ function setMeters(q) {
 }
 const chosen = () => $('job-form').elements.tool.value;
 function updateRun() {
+  if (state.expired) return;
   const q = state.quota;
   const unavailable = !state.me?.runner.ready;
   let reason = unavailable ? '等待容器就绪' : '';
   if (q?.pending >= q?.queue) reason = '队列已满';
   if (q?.today >= q?.daily) reason = '已达今日额度';
+  if (state.disconnected) reason = '等待重新连接';
   $('run').textContent = state.sending ? '正在上传…' : reason || '开始处理';
   $('run').disabled = state.sending || !!reason || !state.file;
   $('drop').disabled = $('remove-choice').disabled = state.sending;
+  $('sample').hidden = !!state.file || !['summary','convert'].includes(chosen());
+  $('transfer').hidden = !state.sending;
   document.querySelector('.tool-grid').disabled = state.sending;
 }
 function chooseFile(file) {
@@ -160,6 +167,7 @@ function chooseTool() {
 }
 document.querySelector('.tool-grid').onchange = chooseTool;
 $('pick').onchange = () => chooseFile($('pick').files[0]);
+$('sample').onclick = () => chooseFile(new File(['\ufeff商品,金额\r\n铅笔,6\r\n笔记本,17\r\n'],'PAW-sample.csv',{type:'text/csv'}));
 $('drop').onclick = () => $('pick').click();
 $('remove-choice').onclick = () => chooseFile(null);
 for (const type of ['dragover','drop']) document.addEventListener(type,e => e.preventDefault());
@@ -171,21 +179,67 @@ $('drop').ondrop = event => {
   if (files.length !== 1) $('job-error').textContent = '每次请选择一个文件。';
   else chooseFile(files[0]);
 };
+function transferProgress(sent,total) {
+  if (state.expired) return;
+  const done = sent >= total;
+  $('transfer-value').value = Math.floor(100 * sent / total);
+  $('transfer-info').textContent = done ? '上传完成，等待服务器确认…' : size(sent) + ' / ' + size(total);
+  $('abort-upload').hidden = done;
+}
+function upload() {
+  return new Promise((resolve,reject) => {
+    const xhr = state.transfer = new XMLHttpRequest();
+    const file = state.file;
+    const uncertain = '未收到服务器确认。请先检查「我的任务」，若没有记录，可在此页保留当前文件重试。';
+    xhr.open('POST','/api/jobs');
+    xhr.timeout = 90000;
+    xhr.responseType = 'json';
+    xhr.setRequestHeader('Content-Type','application/octet-stream');
+    xhr.setRequestHeader('X-PAW-CSRF',state.me.csrf);
+    xhr.setRequestHeader('X-PAW-Session',state.me.sessionId);
+    xhr.setRequestHeader('X-Task-Id',state.taskId);
+    xhr.setRequestHeader('X-PAW-Tool',chosen());
+    xhr.setRequestHeader('X-File-Name',encodeURIComponent(file.name));
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable && event.total) transferProgress(event.loaded,event.total);
+    };
+    xhr.upload.onload = () => transferProgress(file.size,file.size);
+    xhr.onabort = () => reject(new Error('已停止上传。请在任务列表中确认服务器是否已接收。'));
+    xhr.onerror = xhr.ontimeout = () => reject(new Error(uncertain));
+    xhr.onload = () => {
+      if (xhr.status === 401) leave();
+      if (xhr.status === 201 && xhr.response?.id) resolve(xhr.response);
+      else reject(new Error(xhr.response?.error || uncertain));
+    };
+    transferProgress(0,file.size);
+    xhr.send(file);
+  });
+}
+$('abort-upload').onclick = () => state.transfer?.abort();
 $('job-form').onsubmit = async event => {
   event.preventDefault();
   if (!state.file || state.sending || $('run').disabled) return;
+  let job;
   state.sending = true;
   updateRun();
   try {
-    await api('jobs',state.file,{'X-Task-Id':state.taskId, 'X-Paw-Tool':chosen(), 'X-File-Name':encodeURIComponent(state.file.name)});
-    state.sending = false;
-    chooseFile(null);
-    state.page = 0;
-    state.cursors = [''];
-    toast('已加入处理队列。');
-    await refresh();
-  } catch(e) { $('job-error').textContent = e.message; }
-  finally { state.sending = false; updateRun(); }
+    job = await upload();
+  } catch(e) {
+    if (!state.expired) {
+      $('job-error').textContent = e.message;
+      void refresh();
+    }
+    return;
+  } finally { state.transfer = null; state.sending = false; updateRun(); }
+  if (state.expired) return;
+  chooseFile(null);
+  state.page = 0;
+  state.cursors = [''];
+  toast(active(job) ? '已加入处理队列。' : '已找到提交记录，请查看任务状态。');
+  await refresh();
+  if (window.matchMedia?.('(max-width:800px)').matches && state.view === 'files' && !state.expired) {
+    document.querySelector('.history').scrollIntoView({block:'start'});
+  }
 };
 
 function listJobs({rows,quota,more}) {
@@ -418,11 +472,21 @@ function navigate(view) {
   return refresh();
 }
 for (const button of document.querySelectorAll('[data-view]')) button.onclick = () => navigate(button.dataset.view);
+function connection(available) {
+  if (state.expired) return;
+  state.disconnected = !available;
+  $('connection-warning').hidden = available;
+  updateRun();
+}
+$('reconnect').onclick = () => perform($('reconnect'),refresh);
+window.addEventListener('offline',() => connection(false));
+window.addEventListener('online',() => { if (!state.expired) void refresh(); });
 async function refresh() {
+  if (state.expired) return;
   const rev = ++state.revision;
   try {
     const me = await api('me');
-    if (rev !== state.revision) return;
+    if (state.expired || rev !== state.revision) return;
     if (state.me && me.sessionId !== state.me.sessionId) return leave();
     state.me = me;
     $('loading').hidden = true;
@@ -436,14 +500,18 @@ async function refresh() {
     const path = view === 'security' ? 'sessions' : view === 'admin' ? 'admin/dashboard' :
       'jobs' + (state.page ? '?before=' + encodeURIComponent(state.cursors[state.page]) : '');
     const data = await api(path);
-    if (rev !== state.revision) return;
+    if (state.expired || rev !== state.revision) return;
+    connection(true);
     if (view === 'files') listJobs(data);
     else if (view === 'security') sessions(data);
     else dashboard(data);
     $('page-error').textContent = '';
     if (state.detail) await updateDetail(state.detail);
   } catch (error) {
-    if (!state.expired && rev === state.revision) $('page-error').textContent = error.message;
+    if (!state.expired && rev === state.revision) {
+      if (error instanceof TypeError) connection(false);
+      else $('page-error').textContent = error.message;
+    }
   }
 }
 $('refresh').onclick = () => perform($('refresh'),refresh);
@@ -461,6 +529,7 @@ if (typeof EventSource !== 'undefined' && !state.expired) {
 window.addEventListener('pagehide', () => {
   state.expired = true;
   state.events?.close();
+  state.transfer?.abort();
   document.body.replaceChildren();
 });
 window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });

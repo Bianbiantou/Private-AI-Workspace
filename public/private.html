@@ -26,6 +26,10 @@
     </div>
   </header>
   <main class="desk">
+    <div class="connection-warning" id="connection-warning" role="status" hidden>
+      <span>暂时无法连接，任务状态可能已变化。检查网络和私网连接后再试。</span>
+      <button type="button" class="link" id="reconnect">重新连接</button>
+    </div>
     <div id="loading" role="status">正在读取工作台…</div>
     <section id="files" hidden>
       <div class="page-title">
@@ -34,7 +38,7 @@
       </div>
       <div class="desk-grid">
         <section class="panel new-job">
-          <h2>新建任务</h2>
+          <div class="between"><h2>新建任务</h2><button type="button" id="sample" class="link">使用示例表格</button></div>
           <form id="job-form">
             <fieldset class="tool-grid">
               <legend class="visually-hidden">选择工具</legend>
@@ -69,6 +73,10 @@
             <div class="file-choice" id="choice" hidden>
               <div><strong id="filename"></strong><small id="filesize"></small></div>
               <button type="button" id="remove-choice" class="link">移除</button>
+            </div>
+            <div id="transfer" hidden>
+              <div class="between"><span id="transfer-info" role="status"></span><button type="button" class="link" id="abort-upload">停止上传</button></div>
+              <progress id="transfer-value" aria-label="文件上传进度" max="100" value="0"></progress>
             </div>
             <button class="primary wide" id="run" disabled>开始处理</button>
             <p id="job-error" role="alert" class="error"></p>
