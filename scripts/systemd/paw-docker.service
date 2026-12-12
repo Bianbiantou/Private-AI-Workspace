@@ -1,0 +1,18 @@
+[Unit]
+Description=Rootless Docker for offline Private AI Workspace jobs
+After=network.target
+
+[Service]
+Type=notify
+NotifyAccess=all
+Environment=PATH=%h/.local/share/paw/docker-29.10.2:/usr/local/bin:/usr/bin:/bin:/usr/sbin
+Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_STATE_DIR=%t/paw-rootless
+EnvironmentFile=-%t/paw-docker-download.env
+ExecStart=%h/.local/share/paw/docker-29.10.2/dockerd-rootless.sh --host=unix://%t/paw-docker.sock --data-root=%h/.local/share/paw/docker-data --exec-root=%t/paw-docker --pidfile=%t/paw-docker.pid --bridge=none
+Delegate=yes
+KillMode=mixed
+TasksMax=1024
+Restart=on-failure
+RestartSec=8
+TimeoutStartSec=60
+TimeoutStopSec=40
