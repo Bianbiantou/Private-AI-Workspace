@@ -91,9 +91,11 @@ def download():
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), HttpsOnly())
     try:
         with opener.open(request, timeout=30) as response:
-            if response.headers.get_content_type() == "text/html":
+            # Some subscription endpoints send valid YAML as text/html.
+            data = response.read(LIMIT + 1).removeprefix(b"\xef\xbb\xbf")
+            if data.lstrip().startswith(b"<"):
                 raise RuntimeError("收到网页，请使用订阅链接。")
-            return response.read(LIMIT + 1)
+            return data
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"订阅服务返回 HTTP {exc.code}，请确认链接和套餐状态。") from None
     except OSError:
