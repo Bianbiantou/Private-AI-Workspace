@@ -13,9 +13,11 @@ pnpm check:codex
 pnpm start:local
 ~~~
 
-打开 [Private AI Workspace](http://127.0.0.1:4310/)。任务按顺序交给 Codex，网页显示处理进度和结果。直连模式使用独立的 `data/app-server/`，无需 `config.json`、Dot、命名管道或 Windows 凭据服务。使用 Ctrl+C 停止服务。
+打开 [Private AI Workspace](http://127.0.0.1:4310/)。任务按顺序交给 Codex，网页实时更新进度。右上角的「任务」可查看队列、按状态筛选、跳回原消息、取消排队、中断执行或核对结果。用量按 Codex 上报的各对话累计 Token 汇总。直连模式使用独立的 `data/app-server/`，无需 `config.json`、Dot、命名管道或 Windows 凭据服务。使用 Ctrl+C 停止服务。
 
-运行 `pnpm test` 构建前端并执行离线测试。运行 `pnpm check:codex --live` 会提交两条短消息并验证跨进程续聊，消耗当前 Codex 账户用量。
+运行 `pnpm test` 构建前端并执行离线测试。另有两项可选的真实验收，都会消耗当前 Codex 账户用量。`pnpm check:codex --live` 验证跨进程续聊，`pnpm check:codex --files` 验证 CSV 上传、计算及结果交付。
+
+如需在 Debian 上运行后台服务，请参阅 [用户服务和 SSH 访问](docs/Debian.md#用户服务和-ssh-访问)。用户服务默认使用 `127.0.0.1:14310`，可与 Windows 本机版同时使用。
 
 ## 原版 Dot 网页工作台
 
