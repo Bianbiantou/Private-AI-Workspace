@@ -1,0 +1,72 @@
+import {createInterface} from 'node:readline';
+import assert from 'node:assert/strict';
+
+const mode = process.argv[2];
+const send = o => process.stdout.write(JSON.stringify(o) + '\n');
+let initialized = false, ready = false, current, challenge, n = 0;
+for await (const line of createInterface({input: process.stdin})) {
+  const msg = JSON.parse(line);
+  const {method, params: p, id} = msg;
+  assert(!('jsonrpc' in msg));
+  const ok = result => send({id, result});
+  if (!initialized) {
+    assert.equal(method, 'initialize');
+    assert(p.clientInfo.name);
+    initialized = true;
+    if (mode === 'hang') continue;
+    if (mode === 'broken') { process.stdout.write('invalid\n'); continue; }
+    ok({userAgent: 'test'});
+  } else if (!ready) {
+    assert.equal(method, 'initialized');
+    assert.equal(id, undefined);
+    ready = true;
+  } else if (method === 'account/read') {
+    assert.equal(p.refreshToken, false);
+    if (mode === 'exit') process.exit(1);
+    if (mode === 'reorder') challenge = id;
+    else ok({account: {type: 'chatgpt', email: 'private@example.org'}});
+  } else if (method === 'model/list') {
+    const model = {model: 'test-model', displayName: 'Test', supportedReasoningEfforts: [{reasoningEffort: 'medium'}], defaultReasoningEffort: 'medium'};
+    ok({data: [model]});
+    if (challenge) send({id: challenge, result: {account: {type: 'chatgpt'}}});
+  } else if (method === 'thread/start' || method === 'thread/resume') {
+    assert.equal(p.approvalPolicy, 'never');
+    if (method === 'thread/resume') assert.equal(p.threadId, 'thread');
+    ok({thread: {id: 'thread', cwd: p.cwd, status: {type: 'idle'}}, sandbox: {
+      type: p.sandbox === 'workspace-write' ? 'workspaceWrite' : 'readOnly', networkAccess: mode === 'network'
+    }});
+  } else if (method === 'turn/start') {
+    assert.equal(p.input[0].type, 'text');
+    assert.equal(p.threadId, 'thread');
+    if (mode === 'lost') process.exit(1);
+    const turnId = 'turn-' + ++n;
+    const threadId = p.threadId;
+    current = {turnId, threadId};
+    const delta = {method: 'item/agentMessage/delta', params: {...current, itemId: 'a', delta: '进度'}};
+    send({...delta, params: {...delta.params, threadId: 'other'}});
+    send({...delta, params: {...delta.params, turnId: 'other'}});
+    const bytes = Buffer.from(JSON.stringify(delta) + '\n');
+    const split = bytes.indexOf('进') + 1;
+    process.stdout.write(bytes.subarray(0, split));
+    process.stdout.write(bytes.subarray(split));
+    ok({turn: {id: turnId, status: 'inProgress'}});
+    if (mode === 'wait') continue;
+    send({id: 1, method: 'item/commandExecution/requestApproval', params: {}});
+  } else if (method === undefined) {
+    assert.deepEqual(msg, {id: 1, result: {decision: 'decline'}});
+    send({method: 'item/completed', params: {...current, item: {id: 'a', type: 'agentMessage', phase: 'commentary', text: '过程'}}});
+    send({method: 'item/completed', params: {...current, item: {id: 'b', type: 'agentMessage', phase: 'final_answer', text: '完成'}}});
+    send({method: 'turn/completed', params: {threadId: current.threadId, turn: {id: current.turnId, status: mode === 'fail' ? 'failed' : 'completed', items: []}}});
+  } else if (method === 'turn/interrupt') {
+    assert.deepEqual(p, current);
+    ok({});
+    send({method: 'turn/completed', params: {threadId: current.threadId, turn: {id: current.turnId, status: 'interrupted'}}});
+  } else if (method === 'thread/read') {
+    ok({thread: {id: p.threadId, status: {type: 'notLoaded'}}});
+  } else if (method === 'thread/turns/list') {
+    assert.equal(p.itemsView, 'full');
+    ok({data: [{id: 'turn-1', status: 'completed', items: [{type: 'agentMessage', text: '已核对'}]}]});
+  } else {
+    send({id, error: {code: -32601, message: 'private data'}});
+  }
+}
