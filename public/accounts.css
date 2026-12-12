@@ -7,7 +7,8 @@
 * { box-sizing:border-box }
 [hidden] { display:none !important }
 body,h1,h2,h3,p,fieldset { margin:0 }
-body { min-height:100vh; min-height:100dvh }
+body { min-height:100vh; min-height:100dvh;
+  padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px) }
 button,input,select { color:inherit; font:inherit }
 button,a { -webkit-tap-highlight-color:transparent }
 button { border:0; background:none; padding:0; cursor:pointer }
@@ -165,6 +166,17 @@ th:first-child,td:first-child { text-align:left }
 .actions .danger { margin-right:auto }
 .invitation { display:block; word-break:break-all; font-size:16px; user-select:all; padding:16px; margin:16px 0; background:var(--soft); border-radius:10px }
 #toast { position:fixed; bottom:26px; left:50%; transform:translateX(-50%); width:max-content; max-width:90%; background:#163e32; color:#fff; padding:11px 18px; border-radius:10px; font-size:14px; box-shadow:var(--shadow) }
+#toast { bottom:calc(22px + env(safe-area-inset-bottom,0px)) }
+@media(pointer:coarse) {
+  .bar nav button,.compact,.link,.close { min-height:44px }
+  .close { min-width:44px }
+  input:not([type=radio]) { font-size:16px }
+  .bar-inner { row-gap:0 }
+  .table-wrap { overscroll-behavior-x:contain }
+}
+@media(prefers-reduced-motion:reduce) {
+  button:not(:disabled),a { transition:none }
+}
 @media(max-width:1000px) {
   .desk { padding:30px 24px 48px }
   .bar-inner { padding:0 24px; gap:32px }

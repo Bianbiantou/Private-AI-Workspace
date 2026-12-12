@@ -5,12 +5,15 @@ import {fileURLToPath} from 'node:url';
 import {Accounts, check, RequestError, same, sessionLifetime} from './identity.mjs';
 import {Jobs, validId} from './jobs.mjs';
 import {DockerRunner, maxInput} from './sandbox.mjs';
+import {checkServe, socketPath, validateOrigin} from './tailnet.mjs';
 
 const root = import.meta.dirname;
 const files = new Map([
   ['/accounts.css','text/css'], ['/access.js','text/javascript'],
   ['/qr.js','text/javascript'], ['/private.js','text/javascript'], ['/mark.svg','image/svg+xml'],
-  ['/recovery.js','text/javascript']
+  ['/recovery.js','text/javascript'], ['/pwa.js','text/javascript'], ['/paw-worker.js','text/javascript'],
+  ['/manifest.webmanifest','application/manifest+json'], ['/touch-icon.png','image/png'],
+  ['/icon-192.png','image/png'], ['/icon-512.png','image/png'], ['/maskable-512.png','image/png']
 ]);
 const authRoutes = new Set(['/api/login','/api/enroll','/api/confirm','/api/recover']);
 const missing = () => { throw new RequestError(404, '页面或记录不存在。'); };
@@ -26,7 +29,7 @@ function headers(res) {
   res.setHeader('Cross-Origin-Resource-Policy','same-origin');
   res.setHeader('Cross-Origin-Opener-Policy','same-origin');
   res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
-  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
 }
 
 function getCookie(req, name) {
@@ -61,7 +64,8 @@ async function payload(req) {
   return body;
 }
 
-export function createPrivateServer({data = join(root,'data','private'), runner = new DockerRunner(), now = Date.now} = {}) {
+export function createPrivateServer({data = join(root,'data','private'), runner = new DockerRunner(), now = Date.now, tailnetOrigin = ''} = {}) {
+  if (tailnetOrigin) validateOrigin(tailnetOrigin);
   const accounts = new Accounts(data,{now});
   const listeners = new Set();
   const uploads = new Set();
@@ -100,18 +104,27 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
     jobs.wake();
   }, 15000);
   heartbeat.unref();
-  const app = http.createServer({requestTimeout:65000, headersTimeout:15000}, async (req,res) => {
+  const listener = remote => http.createServer({requestTimeout:65000, headersTimeout:15000}, async (req,res) => {
     headers(res);
     try {
-      const port = app.address().port;
-      const name = '__Host-PAW-' + port;
-      const secret = getCookie(req,name);
+      check(!closing, '服务正在关闭。', 503);
+      const port = remote ? null : app.address().port;
       const host = req.headers.host;
       const site = req.headers['sec-fetch-site'];
-      check(!closing, '服务正在关闭。', 503);
-      check(['localhost:' + port, '127.0.0.1:' + port].includes(host), '仅允许本机访问。', 403);
-      check(!site || site === 'same-origin' || site === 'none', '请求来源不受信任。', 403);
-      const origin = 'http://' + host;
+      if (remote) {
+        checkServe(req,tailnetOrigin);
+        check(accounts.hasOwner(), '请先在本机完成管理员初始化。', 403);
+        res.setHeader('Strict-Transport-Security','max-age=86400');
+      } else {
+        check(['localhost:' + port, '127.0.0.1:' + port].includes(host) &&
+          !Object.keys(req.headers).some(key => /^(?:forwarded$|x-forwarded-|tailscale-)/.test(key)), '仅允许本机访问。', 403);
+      }
+      const name = '__Host-PAW-' + (remote ? 'Tailnet' : port);
+      const secret = getCookie(req,name);
+      const landing = req.method === 'GET' && req.url === '/' && req.headers['sec-fetch-mode'] === 'navigate' &&
+        req.headers['sec-fetch-dest'] === 'document' && !req.headers.origin;
+      check(!site || site === 'same-origin' || site === 'none' || landing, '请求来源不受信任。', 403);
+      const origin = remote ? tailnetOrigin : 'http://' + host;
       check(req.headers.origin === origin || (!req.headers.origin && req.method === 'GET'), '请求来源不受信任。', 403);
       check(req.url.startsWith('/') && !req.url.startsWith('//'), '请求路径无效。');
       const url = new URL(req.url, origin);
@@ -119,11 +132,12 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
       if (req.method === 'GET' && (path === '/' || files.has(path))) {
         const page = accounts.session(secret) ? 'private.html' : 'access.html';
         const file = path === '/' ? page : path.slice(1);
-        res.setHeader('Content-Type',(files.get(path) || 'text/html') + '; charset=utf-8');
+        const type = files.get(path) || 'text/html';
+        res.setHeader('Content-Type',type + (type === 'image/png' ? '' : '; charset=utf-8'));
         return res.end(readFileSync(join(root,'public',file)));
       }
       if (req.method === 'GET' && path === '/api/setup') {
-        return json(res,{initialized:accounts.hasOwner()});
+        return json(res,{initialized:accounts.hasOwner(), ...(remote && {tailnet:true})});
       }
       if (req.method === 'POST' && authRoutes.has(path)) {
         check(req.headers['x-paw-auth'] === '1', '请使用工作台登录。', 403);
@@ -238,18 +252,23 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
       json(res,{error:known ? error.message : '工作台暂时无法处理请求。'},known ? error.status : 500);
     }
   });
+  const app = listener(false);
+  const tailnet = tailnetOrigin ? listener(true) : null;
   async function close() {
     if (closing) return;
     closing = true;
     clearInterval(heartbeat);
     for (const client of listeners) client.res.end();
-    const done = new Promise(resolve => app.close(resolve));
-    app.closeAllConnections();
+    const done = Promise.all([app,tailnet].filter(server => server?.listening).map(server => {
+      const stopped = new Promise(resolve => server.close(resolve));
+      server.closeAllConnections();
+      return stopped;
+    }));
     await jobs.close();
     await done;
     accounts.close();
   }
-  return {app,accounts,jobs,probe,close};
+  return {app,tailnet,accounts,jobs,probe,close};
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -257,7 +276,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   process.umask(0o077);
   const port = Number(process.env.PAW_PORT || 4311);
   check(Number.isInteger(port) && port > 0 && port <= 65535, '网页端口无效。');
-  const workspace = createPrivateServer();
+  const workspace = createPrivateServer({tailnetOrigin:process.env.PAW_TAILNET_ORIGIN});
+  if (workspace.tailnet) workspace.tailnet.listen(socketPath());
   workspace.app.listen(port,'127.0.0.1',async () => {
     console.log('Private AI Workspace http://127.0.0.1:' + port);
     console.log((await workspace.probe()).message);

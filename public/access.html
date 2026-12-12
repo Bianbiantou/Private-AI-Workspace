@@ -2,7 +2,13 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#125846">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="PAW">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/touch-icon.png" sizes="180x180">
   <title>登录 · Private AI Workspace</title>
   <link rel="icon" href="/mark.svg">
   <link rel="stylesheet" href="/accounts.css">
@@ -10,7 +16,7 @@
 <body class="access-page">
   <header class="access-head">
     <span class="brand"><img src="/mark.svg" width="38" height="38" alt="">Private AI Workspace</span>
-    <span class="badge muted">本机访问</span>
+    <span class="badge muted" id="access-scope">私人访问</span>
   </header>
   <main class="access-main">
     <div class="access-info">
@@ -77,5 +83,6 @@
   </main>
   <footer class="access-foot">账号与文件独立保存 · 离线工具不使用 AI 额度</footer>
   <script type="module" src="/access.js"></script>
+  <script type="module" src="/pwa.js"></script>
 </body>
 </html>

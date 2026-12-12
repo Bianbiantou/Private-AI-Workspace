@@ -107,6 +107,8 @@ window.addEventListener('pageshow', event => { if (event.persisted) location.rel
 try {
   const response = await fetch('/api/setup');
   if (!response.ok) throw new Error();
-  initialized = (await response.json()).initialized;
+  const setup = await response.json();
+  initialized = setup.initialized;
+  $('access-scope').textContent = setup.tailnet ? 'Tailscale 私网' : '本机访问';
   show(initialized ? 'login' : 'setup');
 } catch { error('暂时无法连接服务器，请刷新页面。'); }

@@ -2,7 +2,13 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#125846">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="PAW">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/touch-icon.png" sizes="180x180">
   <title>文件任务 · Private AI Workspace</title>
   <link rel="icon" href="/mark.svg">
   <link rel="stylesheet" href="/accounts.css">
@@ -144,5 +150,6 @@
   </template>
   <div id="toast" role="status" hidden></div>
   <script type="module" src="/private.js"></script>
+  <script type="module" src="/pwa.js"></script>
 </body>
 </html>

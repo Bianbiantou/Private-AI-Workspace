@@ -1,0 +1,17 @@
+{
+  "id": "/",
+  "name": "PAW 私人文件工作台",
+  "short_name": "PAW",
+  "lang": "zh-CN",
+  "description": "在自己的服务器上离线处理表格和文档。",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#125846",
+  "background_color": "#f6f8f4",
+  "icons": [
+    {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}
