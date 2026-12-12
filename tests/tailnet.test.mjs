@@ -73,6 +73,12 @@ test('私网专用回环端口限制转发来源，禁止公网与首次初始�
   assert.ok(cookie.startsWith('__Host-PAW-Tailnet='));
   const me = JSON.parse((await send('/api/me',{cookie})).text);
   assert.equal(me.role,'owner');
+  assert.equal(JSON.parse((await send('/api/setup',{cookie})).text).signedIn,true);
+  assert.equal(me.mobileUrl,origin+'/');
+  const member = await app.accounts.enroll({invite:app.accounts.invite().code,username:'member',password});
+  const memberLogin = app.accounts.confirm({ticket:member.ticket,code:URI.parse(member.uri).generate({timestamp:time})});
+  const memberCookie = '__Host-PAW-Tailnet=' + memberLogin.secret;
+  assert.equal(JSON.parse((await send('/api/me',{cookie:memberCookie})).text).mobileUrl,undefined);
   assert.equal((await send('/api/logout',{cookie},{})).status,403);
   assert.equal((await send('/api/logout',{cookie,'x-paw-csrf':me.csrf},{})).status,200);
   assert.equal((await send('/api/me',{cookie})).status,401);

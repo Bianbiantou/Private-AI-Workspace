@@ -110,5 +110,7 @@ try {
   const setup = await response.json();
   initialized = setup.initialized;
   $('access-scope').textContent = setup.tailnet ? 'Tailscale 私网' : '本机访问';
-  show(initialized ? 'login' : 'setup');
+  // A cross-site navigation can withhold Strict cookies until our first same-origin request.
+  if (setup.signedIn) location.replace('/');
+  else show(initialized ? 'login' : 'setup');
 } catch { error('暂时无法连接服务器，请刷新页面。'); }

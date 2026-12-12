@@ -115,7 +115,13 @@
       <section class="panel group"><h2>任务调度</h2><p class="subtle">显示未结束任务和最近 30 条记录。所有成员共用一条队列。</p><div id="all-jobs"></div></section>
     </section>
     <section id="security" hidden>
-      <div class="page-title"><div><h1>账号安全</h1><p class="subtle" id="security-info"></p></div><span class="badge green">双重验证已启用</span></div>
+      <div class="page-title">
+        <div><h1>账号安全</h1><p class="subtle" id="security-info"></p></div>
+        <div class="between">
+          <span class="badge green">双重验证已启用</span>
+          <button class="outline compact" id="phone-guide" hidden>手机访问</button>
+        </div>
+      </div>
       <div class="desk-grid">
         <section class="panel group">
           <h2>修改密码</h2>
@@ -148,6 +154,17 @@
     <div id="modal-body"></div>
     <p id="modal-error" role="alert" class="error"></p>
   </dialog>
+  <template id="phone-template">
+    <p class="subtle">用手机相机扫描网址。这个二维码只含工作台地址，不能用来绑定验证器或自动登录。</p>
+    <canvas id="phone-qr" aria-label="工作台私网网址二维码"></canvas>
+    <code id="phone-url"></code>
+    <button class="outline wide" id="copy-url">复制私网网址</button>
+    <ol class="phone-steps">
+      <li>打开手机上的 Tailscale，连接服务器所在的私网，确认设备列表里有 <strong id="phone-device"></strong>。其他 VPN 可能会影响连接。</li>
+      <li>用手机浏览器打开网址，输入工作台账号、密码和新的 6 位动态码。</li>
+      <li>iPhone 可在 Safari 分享菜单中选择「添加到主屏幕」。以后打开时仍需连接 Tailscale。</li>
+    </ol>
+  </template>
   <template id="codes-template">
     <p class="subtle">生成 8 份新恢复码，整批旧码立即失效，其他设备将退出登录。验证器保持不变。</p>
     <form id="codes-form">

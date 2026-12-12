@@ -1,4 +1,5 @@
 import {showRecovery} from './recovery.js';
+import {drawQR} from './qr.js';
 const $ = id => document.getElementById(id);
 const tools = {
   summary:{name:'表格汇总',accept:'.csv,.tsv,.xlsx',hint:'以首行为列名，统计数字、空白、合计和平均值。Excel 只读取第一张工作表的已保存值。'},
@@ -407,6 +408,21 @@ function sessions(rows) {
       '退出该设备','此设备需要重新登录才能使用工作台。','退出',() => api('revoke',{id:item.id})))
   )));
 }
+$('phone-guide').onclick = () => {
+  const url = state.me?.mobileUrl;
+  if (!url || state.me.role !== 'owner') return;
+  const body = dialog('手机访问');
+  body.append($('phone-template').content.cloneNode(true));
+  $('phone-url').textContent = url;
+  $('phone-device').textContent = new URL(url).hostname.split('.')[0];
+  drawQR($('phone-qr'),url);
+  $('copy-url').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      if ($('copy-url')) $('copy-url').textContent = '网址已复制';
+    } catch { $('modal-error').textContent = '无法使用剪贴板，请手动复制网址。'; }
+  };
+};
 $('replace-codes').onclick = () => {
   const body = dialog('重新生成恢复码');
   body.append($('codes-template').content.cloneNode(true));
@@ -491,6 +507,7 @@ async function refresh() {
     state.me = me;
     $('loading').hidden = true;
     $('admin-tab').hidden = me.role !== 'owner';
+    $('phone-guide').hidden = me.role !== 'owner' || !me.mobileUrl;
     $('account-name').textContent = me.username;
     $('avatar').textContent = me.username[0].toUpperCase();
     $('health').textContent = me.runner.message;

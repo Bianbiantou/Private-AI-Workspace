@@ -137,7 +137,8 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
         return res.end(readFileSync(join(root,'public',file)));
       }
       if (req.method === 'GET' && path === '/api/setup') {
-        return json(res,{initialized:accounts.hasOwner(), ...(remote && {tailnet:true})});
+        return json(res,{initialized:accounts.hasOwner(), ...(remote && {tailnet:true}),
+          ...(accounts.session(secret) && {signedIn:true})});
       }
       if (req.method === 'POST' && authRoutes.has(path)) {
         check(req.headers['x-paw-auth'] === '1', '请使用工作台登录。', 403);
@@ -156,7 +157,8 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
       const owner = session.role === 'owner';
       if (path.startsWith('/api/admin/')) check(owner, '需要管理员权限。', 403);
       if (req.method === 'GET') {
-        if (path === '/api/me') return json(res,{...session,runner:runner.status,quota:jobs.quota(session)});
+        if (path === '/api/me') return json(res,{...session,runner:runner.status,quota:jobs.quota(session),
+          ...(owner && tailnetOrigin && {mobileUrl:tailnetOrigin + '/'})});
         if (path === '/api/events') {
           check([...listeners].filter(x => x.secret === secret).length < 4, '已打开多个工作台。', 429);
           const client = {res, secret};

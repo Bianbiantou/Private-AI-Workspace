@@ -12,7 +12,8 @@ import {createPrivateServer} from '../private-server.mjs';
 test('账号安全页从真实接口补发恢复码，校验旧码、关闭提示与其他设备状态', async t => {
   const root = mkdtempSync(join(tmpdir(),'paw-security-'));
   let time = Date.UTC(2026,0,1);
-  const app = createPrivateServer({data:root, now:() => time,runner:{status:{ready:false,message:'等待检查'}}});
+  const app = createPrivateServer({data:root, now:() => time,runner:{status:{ready:false,message:'等待检查'}},
+    tailnetOrigin:'https://demo.example.ts.net'});
   const {accounts} = app;
   const password = randomBytes(20).toString('hex');
   const enrollment = await accounts.enroll({username:'admin',invite:accounts.setup().code,password});
@@ -55,6 +56,16 @@ test('账号安全页从真实接口补发恢复码，校验旧码、关闭提�
   await import('../public/private.js');
   await document.querySelector('[data-view="security"]').onclick();
   assert.equal($('sessions').children.length,2);
+  let pixels=0;
+  window.HTMLCanvasElement.prototype.getContext = () => ({fillRect(){ pixels++; }});
+  assert.equal($('phone-guide').hidden,false);
+  $('phone-guide').click();
+  assert.equal($('phone-url').textContent,'https://demo.example.ts.net/');
+  assert.equal($('phone-device').textContent,'demo');
+  assert.ok(pixels>100);
+  assert.equal($('modal-body').textContent.includes(first.secret),false);
+  $('close').click();
+  assert.equal($('phone-url'),null);
   $('replacement').value = 'new-password-here';
   $('repeat').value = 'different-value';
   await $('password-form').onsubmit({preventDefault(){}});

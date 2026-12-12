@@ -83,6 +83,10 @@ summary { cursor:pointer; color:var(--green); font-weight:500 }
 .access-switch { display:flex; justify-content:space-between; gap:12px; margin-top:18px }
 .access-foot { font-size:12px; justify-content:center; color:#597364 }
 #qr { width:196px; height:196px; image-rendering:pixelated; margin:auto }
+#phone-qr { display:block; width:min(222px,100%); height:auto; image-rendering:pixelated; margin:10px auto 4px }
+#phone-url { display:block; text-align:center; margin-bottom:16px; font-size:13px; user-select:all }
+.phone-steps { font-size:13px; line-height:1.75; padding-left:21px; color:#445c52; margin:18px 0 0 }
+.phone-steps li+li { margin-top:8px }
 #pair { margin-top:12px }
 #manual-key { text-align:center; font-size:13px }
 #secret { display:block; margin-top:8px; letter-spacing:.04em; user-select:all }
