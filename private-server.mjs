@@ -1,0 +1,262 @@
+import http from 'node:http';
+import {readFileSync} from 'node:fs';
+import {join, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {Accounts, check, RequestError, same, sessionLifetime} from './identity.mjs';
+import {Jobs, validId} from './jobs.mjs';
+import {DockerRunner, maxInput} from './sandbox.mjs';
+
+const root = import.meta.dirname;
+const files = new Map([
+  ['/accounts.css','text/css'], ['/access.js','text/javascript'],
+  ['/qr.js','text/javascript'], ['/private.js','text/javascript'], ['/mark.svg','image/svg+xml']
+]);
+const authRoutes = new Set(['/api/login','/api/enroll','/api/confirm','/api/recover']);
+const missing = () => { throw new RequestError(404, '页面或记录不存在。'); };
+const json = (res, data, status = 200) => {
+  res.writeHead(status, {'Content-Type':'application/json; charset=utf-8'});
+  res.end(JSON.stringify(data));
+};
+function headers(res) {
+  res.setHeader('Cache-Control','no-store');
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('X-Frame-Options','DENY');
+  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+  res.setHeader('Cross-Origin-Opener-Policy','same-origin');
+  res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+}
+
+function getCookie(req, name) {
+  const values = (req.headers.cookie || '').split(';').map(item => item.trim())
+    .filter(item => item.startsWith(name + '='));
+  return values.length === 1 ? values[0].slice(name.length + 1) : '';
+}
+function putCookie(res, name, secret) {
+  const age = secret ? sessionLifetime / 1000 : 0;
+  res.setHeader('Set-Cookie', name + '=' + secret + '; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=' + age);
+}
+
+async function read(req, limit) {
+  const size = Number(req.headers['content-length']);
+  check(Number.isSafeInteger(size) && size > 0 && size <= limit, '文件或请求大小无效。', 413);
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of req) {
+    length += chunk.length;
+    check(length <= size, '请求过大。', 413);
+    chunks.push(chunk);
+  }
+  check(length === size, '请求不完整。');
+  return Buffer.concat(chunks);
+}
+async function payload(req) {
+  check(req.headers['content-type']?.split(';')[0] === 'application/json', '请求类型无效。', 415);
+  const input = await read(req, 8192);
+  let body;
+  try { body = JSON.parse(input.toString('utf8')); } catch {}
+  check(body && typeof body === 'object' && !Array.isArray(body), '无效的请求数据。');
+  return body;
+}
+
+export function createPrivateServer({data = join(root,'data','private'), runner = new DockerRunner(), now = Date.now} = {}) {
+  const accounts = new Accounts(data,{now});
+  const listeners = new Set();
+  const uploads = new Set();
+  const expired = '登录已失效，请重新登录。';
+  const requireSession = secret => {
+    const session = accounts.session(secret);
+    check(session, expired, 401);
+    return session;
+  };
+  const notify = (userId, event = 'changed') => {
+    for (const client of listeners) {
+      if (client.res.destroyed || client.res.writableEnded) {
+        listeners.delete(client);
+        continue;
+      }
+      const valid = accounts.session(client.secret);
+      if (!valid) {
+        listeners.delete(client);
+        client.res.end('data: expired\n\n');
+      }
+      else if ((!userId || valid.id === userId || valid.role === 'owner') && !client.res.writableNeedDrain) {
+        client.res.write('data: ' + event + '\n\n');
+      }
+    }
+  };
+  const jobs = new Jobs(data,{accounts,runner,changed:notify,now});
+  let closing = false;
+  const probe = async () => {
+    const status = await runner.check();
+    if (!closing) { jobs.wake(); notify(); }
+    return status;
+  };
+  const heartbeat = setInterval(() => {
+    accounts.cleanup();
+    notify(null, 'heartbeat');
+    jobs.wake();
+  }, 15000);
+  heartbeat.unref();
+  const app = http.createServer({requestTimeout:65000, headersTimeout:15000}, async (req,res) => {
+    headers(res);
+    try {
+      const port = app.address().port;
+      const name = '__Host-PAW-' + port;
+      const secret = getCookie(req,name);
+      const host = req.headers.host;
+      const site = req.headers['sec-fetch-site'];
+      check(!closing, '服务正在关闭。', 503);
+      check(['localhost:' + port, '127.0.0.1:' + port].includes(host), '仅允许本机访问。', 403);
+      check(!site || site === 'same-origin' || site === 'none', '请求来源不受信任。', 403);
+      const origin = 'http://' + host;
+      check(req.headers.origin === origin || (!req.headers.origin && req.method === 'GET'), '请求来源不受信任。', 403);
+      check(req.url.startsWith('/') && !req.url.startsWith('//'), '请求路径无效。');
+      const url = new URL(req.url, origin);
+      const path = url.pathname;
+      if (req.method === 'GET' && (path === '/' || files.has(path))) {
+        const page = accounts.session(secret) ? 'private.html' : 'access.html';
+        const file = path === '/' ? page : path.slice(1);
+        res.setHeader('Content-Type',(files.get(path) || 'text/html') + '; charset=utf-8');
+        return res.end(readFileSync(join(root,'public',file)));
+      }
+      if (req.method === 'GET' && path === '/api/setup') {
+        return json(res,{initialized:accounts.hasOwner()});
+      }
+      if (req.method === 'POST' && authRoutes.has(path)) {
+        check(req.headers['x-paw-auth'] === '1', '请使用工作台登录。', 403);
+        check(!accounts.session(secret), '当前浏览器已登录，请刷新网页。', 409);
+        const body = await payload(req);
+        if (path === '/api/enroll') return json(res,await accounts.enroll(body));
+        if (path === '/api/recover') return json(res,await accounts.recover(body));
+        const client = req.headers['user-agent'];
+        const result = path === '/api/login' ? await accounts.login(body,client) : accounts.confirm(body,client);
+        putCookie(res,name,result.secret);
+        notify(accounts.session(result.secret).id);
+        return json(res,{ok:true,recoveryCodes:result.recoveryCodes});
+      }
+
+      const session = requireSession(secret);
+      const owner = session.role === 'owner';
+      if (path.startsWith('/api/admin/')) check(owner, '需要管理员权限。', 403);
+      if (req.method === 'GET') {
+        if (path === '/api/me') return json(res,{...session,runner:runner.status,quota:jobs.quota(session)});
+        if (path === '/api/events') {
+          check([...listeners].filter(x => x.secret === secret).length < 4, '已打开多个工作台。', 429);
+          const client = {res, secret};
+          listeners.add(client);
+          res.once('close', () => listeners.delete(client));
+          res.writeHead(200, {'Content-Type':'text/event-stream','X-Accel-Buffering':'no'});
+          res.write('retry: 5000\ndata: connected\n\n');
+          return;
+        }
+        if (path.startsWith('/api/files/')) {
+          const id = path.slice('/api/files/'.length);
+          if (!validId(id)) missing();
+          const file = jobs.file(session.id,id);
+          const encoded = encodeURIComponent(file.name).replace(/'/g, '%27');
+          res.writeHead(200,{'Content-Disposition':"attachment; filename*=UTF-8''" + encoded,
+            'Content-Type':'application/octet-stream','Content-Length':file.size});
+          return res.end(file.content);
+        }
+        // Detect an account change in another tab before rendering any workspace content.
+        check(same(session.sessionId, req.headers['x-paw-session']), expired, 401);
+        if (path === '/api/sessions') return json(res, accounts.sessions(session.id));
+        if (path === '/api/admin/dashboard') return json(res, jobs.admin());
+        if (path === '/api/jobs') return json(res,jobs.list(session,url.searchParams.get('before')));
+        if (path.startsWith('/api/jobs/')) return json(res,jobs.detail(session.id,path.slice('/api/jobs/'.length)));
+        missing();
+      }
+      if (req.method !== 'POST') missing();
+      check(same(session.csrf,req.headers['x-paw-csrf']), '请刷新后重试。', 403);
+      if (path === '/api/jobs') {
+        check(!uploads.has(session.id) && uploads.size < 2, '正在上传其他文件，请稍后重试。', 429);
+        check(req.headers['content-type'] === 'application/octet-stream', '文件请求类型无效。', 415);
+        let filename;
+        try { filename = decodeURIComponent(req.headers['x-file-name'] || ''); } catch {}
+        uploads.add(session.id);
+        try {
+          const bytes = await read(req,maxInput);
+          const job = jobs.submit(requireSession(secret), {bytes, name:filename,
+            kind:req.headers['x-paw-tool'], clientId:req.headers['x-task-id']});
+          return json(res,job,201);
+        } finally { uploads.delete(session.id); }
+      }
+      const body = await payload(req);
+      requireSession(secret);
+      if (['/api/revoke','/api/cancel','/api/remove','/api/admin/revoke-invite','/api/admin/cancel'].includes(path)) {
+        check(validId(body.id),'记录编号无效。');
+      }
+      if (['/api/admin/limits','/api/admin/disable','/api/admin/revoke','/api/admin/cancel'].includes(path)) {
+        check(validId(body.userId),'账号编号无效。');
+      }
+      if (path === '/api/logout') {
+        accounts.revoke(session.id,session.sessionId);
+        putCookie(res,name,'');
+      } else if (path === '/api/revoke') {
+        check(validId(body.id), '登录会话无效。');
+        accounts.revoke(session.id,body.id);
+        if (body.id === session.sessionId) putCookie(res,name,'');
+      } else if (path === '/api/password') {
+        await accounts.changePassword(session,body);
+        putCookie(res,name,'');
+      } else if (path === '/api/cancel') {
+        jobs.cancel(session.id,body.id);
+      } else if (path === '/api/remove') {
+        jobs.remove(session.id,body.id);
+      } else if (owner && path === '/api/admin/invite') {
+        const invite = accounts.invite();
+        notify(session.id);
+        return json(res,invite,201);
+      } else if (owner && path === '/api/admin/revoke-invite') {
+        accounts.revokeInvite(body.id);
+      } else if (owner && path === '/api/admin/probe') {
+        check(!jobs.admin().tasks.some(task => task.status === 'running'), '请等待正在处理的任务结束。', 409);
+        return json(res,await probe());
+      } else if (owner && path === '/api/admin/limits') {
+        accounts.limits(body.userId,body.daily,body.queue);
+      } else if (owner && path === '/api/admin/disable') {
+        accounts.disable(body.userId,body.disabled);
+        if (body.disabled) jobs.disable(body.userId);
+      } else if (owner && path === '/api/admin/revoke') {
+        check(validId(body.userId) && body.userId !== session.id, '请选择其他账号。');
+        accounts.revokeAll(body.userId);
+      } else if (owner && path === '/api/admin/cancel') {
+        jobs.cancel(body.userId,body.id);
+      } else missing();
+      notify(path.startsWith('/api/admin/') && validId(body.userId) ? body.userId : session.id);
+      return json(res,{ok:true});
+    } catch (error) {
+      if (res.headersSent || res.destroyed) return res.destroy();
+      const known = error instanceof RequestError;
+      json(res,{error:known ? error.message : '工作台暂时无法处理请求。'},known ? error.status : 500);
+    }
+  });
+  async function close() {
+    if (closing) return;
+    closing = true;
+    clearInterval(heartbeat);
+    for (const client of listeners) client.res.end();
+    const done = new Promise(resolve => app.close(resolve));
+    app.closeAllConnections();
+    await jobs.close();
+    await done;
+    accounts.close();
+  }
+  return {app,accounts,jobs,probe,close};
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.getuid?.() === 0) throw new Error('必须使用普通用户运行工作台。');
+  process.umask(0o077);
+  const port = Number(process.env.PAW_PORT || 4311);
+  check(Number.isInteger(port) && port > 0 && port <= 65535, '网页端口无效。');
+  const workspace = createPrivateServer();
+  workspace.app.listen(port,'127.0.0.1',async () => {
+    console.log('Private AI Workspace http://127.0.0.1:' + port);
+    console.log((await workspace.probe()).message);
+  });
+  process.once('SIGINT',workspace.close);
+  process.once('SIGTERM',workspace.close);
+}

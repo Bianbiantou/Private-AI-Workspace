@@ -8,6 +8,7 @@
     "start:local": "node server.mjs --app-server",
     "owner:setup": "node scripts/setup-owner.mjs",
     "check:sandbox": "node scripts/check-sandbox.mjs",
+    "check:private": "node tests/private-web.test.mjs --containers",
     "check:codex": "node scripts/check-codex.mjs",
     "test": "node build.mjs && node --test tests/*.test.mjs",
     "build": "node build.mjs"
