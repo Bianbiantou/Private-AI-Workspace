@@ -2,6 +2,7 @@
 public/rich.js -whitespace linguist-generated=true
 public/rich.css -whitespace linguist-generated=true
 *.sh text eol=lf
+*.cmd text eol=crlf
 *.service text eol=lf
 scripts/*.py text eol=lf
 scripts/mihomo/* text eol=lf

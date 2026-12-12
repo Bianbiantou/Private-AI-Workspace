@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>登录 · Private AI Workspace</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/accounts.css">
+</head>
+<body class="access-page">
+  <header class="access-head">
+    <span class="brand"><img src="/mark.svg" width="38" height="38" alt="">Private AI Workspace</span>
+    <span class="badge muted">本机访问</span>
+  </header>
+  <main class="access-main">
+    <div class="access-info">
+      <p class="eyebrow">PAW &nbsp; / &nbsp; FILES</p>
+      <h1>私人文件工作台</h1>
+      <p>在家里的服务器上汇总表格、转换格式、提取文档正文。文件只在本机处理。</p>
+      <svg class="sheets" viewBox="0 0 410 236" fill="none" aria-hidden="true">
+        <defs>
+          <pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#87aa99" opacity=".45"/></pattern>
+          <linearGradient id="folder" x1="93" x2="306" y1="116" y2="223" gradientUnits="userSpaceOnUse"><stop stop-color="#317d66"/><stop offset="1" stop-color="#124c40"/></linearGradient>
+          <linearGradient id="page" x1="0" y1="0" x2="0" y2="1"><stop stop-color="white"/><stop offset="1" stop-color="#e2f0e8"/></linearGradient>
+        </defs>
+        <rect x="2" y="8" width="392" height="212" rx="24" fill="url(#dots)"/>
+        <ellipse cx="200" cy="213" rx="132" ry="9" fill="#264e40" opacity=".09"/>
+        <path d="M69 85a12 12 0 0 1 12-14h68l21 17h109a12 12 0 0 1 12 11l13 96H83Z" fill="#103d35"/>
+        <g transform="rotate(-14 140 110)"><rect x="92" y="33" width="105" height="145" rx="10" fill="#ffdfad" stroke="#d5b582"/>
+          <path d="M110 58h44m-44 11h69m-69 11h52" stroke="#987546" stroke-width="4" stroke-linecap="round"/></g>
+        <g transform="rotate(14 255 100)"><rect x="201" y="25" width="113" height="143" rx="10" fill="#bedfd8" stroke="#8cafa4"/>
+          <path d="M226 49h63m-64 12h40" stroke="#649281" stroke-width="4" stroke-linecap="round"/></g>
+        <rect x="133" y="14" width="121" height="153" rx="10" fill="url(#page)" stroke="#a3bfaf"/>
+        <rect x="150" y="32" width="49" height="6" rx="3" fill="#2b6957"/>
+        <path d="M150 52h87m-87 18h87m-87 18h87m-87 18h87m-58-54v54m29-54v54" stroke="#b8cfc2"/>
+        <path d="M109 110h198a11 11 0 0 1 11 13l-14 75a17 17 0 0 1-17 14H93a11 11 0 0 1-11-13l11-74a16 16 0 0 1 16-15Z" fill="url(#folder)"/>
+        <path d="M98 116h206" stroke="#97d0b1" stroke-width="2" opacity=".45" stroke-linecap="round"/>
+        <g stroke="#d3f3cf" stroke-width="3.5" stroke-linecap="round">
+          <rect x="184" y="154" width="26" height="21" rx="5"/><path d="M189 154v-6a8 8 0 0 1 16 0v6m-8 9v4"/>
+        </g>
+        <path d="M348 70v26m-13-13h26M55 133v18m-9-9h18" stroke="#629b7e" stroke-width="3" stroke-linecap="round"/>
+        <circle cx="70" cy="35" r="5" fill="#ecb772"/>
+      </svg>
+    </div>
+    <section class="panel access-card" aria-labelledby="form-title">
+      <h2 id="form-title">连接工作台</h2>
+      <p id="form-intro" class="subtle">正在检查初始化状态…</p>
+      <div id="setup-hint" class="hint" hidden>请在 Debian 项目目录运行 <code>pnpm owner:setup</code>，将终端显示的一次性初始化码填入下方。有效期 15 分钟。</div>
+      <form id="credentials" hidden>
+        <label id="invite-field" hidden><span id="invite-label">邀请码</span>
+          <input id="invite" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="80" placeholder="粘贴一次性邀请码">
+        </label>
+        <label>账号<input id="username" autocomplete="username" placeholder="输入账号" autocapitalize="off" spellcheck="false" maxlength="32" required></label>
+        <label>密码<input id="password" type="password" autocomplete="current-password" placeholder="输入密码" maxlength="256" required></label>
+        <label id="code-field"><span id="code-label">动态码</span>
+          <input id="code" inputmode="numeric" autocomplete="one-time-code" placeholder="验证器中的 6 位数字" maxlength="6">
+        </label>
+        <button class="primary wide" id="access-submit">登录</button>
+      </form>
+      <form id="pair" hidden>
+        <canvas id="qr" aria-label="身份验证器绑定二维码"></canvas>
+        <details id="manual-key"><summary>无法扫码？手动输入密钥</summary><code id="secret"></code></details>
+        <label>动态码<input id="verify" inputmode="numeric" pattern="[0-9]{6}" required autocomplete="one-time-code" maxlength="6" placeholder="输入 6 位动态码"></label>
+        <button class="primary wide">确认绑定</button>
+      </form>
+      <div id="backup" hidden>
+        <div id="backup-codes"></div>
+        <button class="outline wide" id="copy-codes">复制恢复码</button>
+        <button class="primary wide" id="continue">我已安全保存，进入工作台</button>
+      </div>
+      <p id="auth-error" class="error" role="alert"></p>
+      <div class="access-switch" id="switcher" hidden>
+        <button id="login" class="link" hidden>返回登录</button>
+        <button id="enroll" class="link">使用邀请码注册</button>
+        <button id="recover" class="link">更换验证器</button>
+        <button id="restart" class="link" hidden>重新开始</button>
+      </div>
+      <noscript>请启用 JavaScript 后使用工作台。</noscript>
+    </section>
+  </main>
+  <footer class="access-foot">账号与文件独立保存 · 离线工具不使用 AI 额度</footer>
+  <script type="module" src="/access.js"></script>
+</body>
+</html>

@@ -6,6 +6,8 @@
   "scripts": {
     "start": "node server.mjs",
     "start:local": "node server.mjs --app-server",
+    "start:private": "node private-server.mjs",
+    "open:private": "node scripts/connect.mjs",
     "owner:setup": "node scripts/setup-owner.mjs",
     "check:sandbox": "node scripts/check-sandbox.mjs",
     "check:private": "node tests/private-web.test.mjs --containers",

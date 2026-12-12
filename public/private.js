@@ -1,0 +1,432 @@
+const $ = id => document.getElementById(id);
+const tools = {
+  summary:{name:'表格汇总',accept:'.csv,.tsv,.xlsx',hint:'以首行为列名，统计数字、空白、合计和平均值。Excel 只读取第一张工作表的已保存值。'},
+  convert:{name:'格式转换',accept:'.csv,.tsv,.xlsx',hint:'CSV 或 TSV 转为文本型 Excel，保留前导零。Excel 第一张工作表转为 CSV，不执行公式。'},
+  extract:{name:'正文提取',accept:'.pdf,.docx',hint:'将文本文档提取为 TXT。PDF 最多 300 页，扫描件需要先做文字识别。'},
+  checksum:{name:'文件校验',accept:'',hint:'计算文件的 SHA-256 校验值，方便核对两份文件是否完全相同。'}
+};
+const states = {queued:'排队中',running:'处理中',completed:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
+const active = job => ['running','queued'].includes(job.status);
+const dates = new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
+const date = ms => dates.format(new Date(ms));
+const size = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' :
+  n >= 1024 ? Math.ceil(n / 1024) + ' KB' : n + ' B';
+const duration = ms => ms >= 60000 ? Math.floor(ms / 60000) + ' 分 ' + Math.round(ms % 60000 / 1000) + ' 秒' :
+  Math.max(.1,ms / 1000).toFixed(1) + ' 秒';
+const el = (tag, text = '', cls = '') => Object.assign(document.createElement(tag),{className:cls,textContent:text});
+const action = (text, run, cls = 'outline compact') => {
+  const button = el('button',text,cls);
+  button.type = 'button';
+  button.onclick = () => perform(button,run);
+  return button;
+};
+const between = (...nodes) => {
+  const row = el('div','','row');
+  row.append(...nodes);
+  return row;
+};
+function label(text, note) {
+  const box = el('div','','grow');
+  box.append(el('strong',text),el('small',note));
+  return box;
+}
+function badge(status) { return el('span',states[status], 'badge ' + status); }
+const state = {
+  me:null, view:'files', file:null, sending:false, taskId:null, quota:null, page:0,
+  cursors:[''], more:null, revision:0, events:null, expired:false, detail:null
+};
+let messageTimeout, refreshTimeout;
+function toast(message) {
+  clearTimeout(messageTimeout);
+  $('toast').textContent = message;
+  $('toast').hidden = false;
+  messageTimeout = setTimeout(() => { $('toast').hidden = true; }, 3800);
+}
+function leave() {
+  if (state.expired) return;
+  state.expired = true;
+  state.events?.close();
+  document.body.replaceChildren();
+  location.replace('/');
+}
+async function api(path, data, extra = {}) {
+  const headers = {};
+  if (state.me) headers['X-PAW-Session'] = state.me.sessionId;
+  const init = {headers};
+  if (data !== undefined) {
+    init.method = 'POST';
+    headers['X-PAW-CSRF'] = state.me.csrf;
+    headers['Content-Type'] = data instanceof File ? 'application/octet-stream' : 'application/json';
+    init.body = data instanceof File ? data : JSON.stringify(data);
+  }
+  Object.assign(headers,extra);
+  const res = await fetch('/api/' + path,init);
+  if (res.status === 401 && path !== 'password') {
+    leave();
+    throw new Error('请重新登录。');
+  }
+  const response = await res.json();
+  if (!res.ok) throw new Error(response.error || '请求失败。');
+  return response;
+}
+async function perform(button, run) {
+  button.disabled = true;
+  $('modal-error').textContent = '';
+  try { await run(); }
+  catch (e) {
+    if ($('modal').open) $('modal-error').textContent = e.message;
+    else toast(e.message);
+  } finally { button.disabled = false; }
+}
+function dialog(title) {
+  state.detail = null;
+  $('modal-title').textContent = title;
+  $('modal-error').textContent = '';
+  $('modal-body').replaceChildren();
+  if (!$('modal').open) $('modal').showModal();
+  return $('modal-body');
+}
+function close() { $('modal').close(); }
+$('close').onclick = close;
+$('modal').onclose = () => {
+  state.detail = null;
+  $('modal-body').replaceChildren();
+  $('modal-error').textContent = '';
+};
+function confirmAction(title,message,text,callback) {
+  const body = dialog(title);
+  const controls = el('div','','actions');
+  controls.append(action('返回',close,'outline'),action(text,async () => {
+    await callback();
+    close();
+    await refresh();
+  },'danger'));
+  body.append(el('p',message,'subtle'),controls);
+}
+function setMeters(q) {
+  state.quota = q;
+  $('quota-label').textContent = q.today + ' / ' + q.daily;
+  $('quota-value').max = q.daily;
+  $('quota-value').value = q.today;
+  $('space-label').textContent = size(q.storage) + ' / ' + size(q.storageLimit);
+  $('space-value').max = q.storageLimit;
+  $('space-value').value = q.storage;
+  $('queue-info').textContent = '未结束 ' + q.pending + ' / ' + q.queue + ' · 每日额度于北京时间零点重置';
+  updateRun();
+}
+const chosen = () => $('job-form').elements.tool.value;
+function updateRun() {
+  const q = state.quota;
+  const unavailable = !state.me?.runner.ready;
+  let reason = unavailable ? '等待容器就绪' : '';
+  if (q?.pending >= q?.queue) reason = '队列已满';
+  if (q?.today >= q?.daily) reason = '已达今日额度';
+  $('run').textContent = state.sending ? '正在上传…' : reason || '开始处理';
+  $('run').disabled = state.sending || !!reason || !state.file;
+  $('drop').disabled = $('remove-choice').disabled = state.sending;
+  document.querySelector('.tool-grid').disabled = state.sending;
+}
+function chooseFile(file) {
+  if (state.sending) return;
+  $('job-error').textContent = '';
+  const tool = tools[chosen()];
+  const ext = file?.name.split('.').pop().toLowerCase();
+  if (file && (!file.size || file.size > 16 * 1024 * 1024)) {
+    $('job-error').textContent = '单个文件需在 1 字节至 16 MB 之间。';
+    file = null;
+  } else if (file && tool.accept && (!file.name.includes('.') || !tool.accept.split(',').includes('.' + ext))) {
+    $('job-error').textContent = '请使用 ' + tool.accept.replaceAll(',', '、') + ' 格式的文件。';
+    file = null;
+  }
+  state.file = file || null;
+  state.taskId = file ? crypto.randomUUID() : null;
+  $('choice').hidden = !file;
+  $('drop').hidden = !!file;
+  $('pick').value = '';
+  $('filename').textContent = file?.name || '';
+  $('filesize').textContent = file ? size(file.size) : '';
+  updateRun();
+}
+function chooseTool() {
+  const tool = tools[chosen()];
+  $('tool-help').textContent = tool.hint;
+  $('pick').accept = tool.accept;
+  $('pick-hint').textContent = (tool.accept ? tool.accept.replaceAll(',', ' · ') : '任意文件') + '　最多 16 MB';
+  chooseFile(state.file);
+}
+document.querySelector('.tool-grid').onchange = chooseTool;
+$('pick').onchange = () => chooseFile($('pick').files[0]);
+$('drop').onclick = () => $('pick').click();
+$('remove-choice').onclick = () => chooseFile(null);
+for (const type of ['dragover','drop']) document.addEventListener(type,e => e.preventDefault());
+$('drop').ondragover = () => $('drop').classList.add('dragging');
+$('drop').ondragleave = () => $('drop').classList.remove('dragging');
+$('drop').ondrop = event => {
+  $('drop').classList.remove('dragging');
+  const files = event.dataTransfer.files;
+  if (files.length !== 1) $('job-error').textContent = '每次请选择一个文件。';
+  else chooseFile(files[0]);
+};
+$('job-form').onsubmit = async event => {
+  event.preventDefault();
+  if (!state.file || state.sending || $('run').disabled) return;
+  state.sending = true;
+  updateRun();
+  try {
+    await api('jobs',state.file,{'X-Task-Id':state.taskId, 'X-Paw-Tool':chosen(), 'X-File-Name':encodeURIComponent(state.file.name)});
+    state.sending = false;
+    chooseFile(null);
+    state.page = 0;
+    state.cursors = [''];
+    toast('已加入处理队列。');
+    await refresh();
+  } catch(e) { $('job-error').textContent = e.message; }
+  finally { state.sending = false; updateRun(); }
+};
+
+function listJobs({rows,quota,more}) {
+  setMeters(quota);
+  $('empty').hidden = rows.length > 0;
+  $('job-list').replaceChildren(...rows.map(job => {
+    const item = action('',() => showJob(job.id),'job-row');
+    const icon = document.querySelector('input[value="' + job.kind + '"] + .tool .glyph').cloneNode(true);
+    item.append(icon,label(job.name,[tools[job.kind].name,date(job.created),size(job.bytes)].join(' · ')),badge(job.status));
+    return item;
+  }));
+  state.more = more && rows.at(-1)?.id;
+  $('pagination').hidden = !state.page && !more;
+  $('newer').disabled = !state.page;
+  $('page').textContent = '第 ' + (state.page + 1) + ' 页';
+  $('older').disabled = !more;
+}
+$('older').onclick = () => {
+  if (!state.more) return;
+  state.cursors[++state.page] = state.more;
+  void refresh();
+};
+$('newer').onclick = () => { if (state.page) state.page--; void refresh(); };
+
+async function showJob(id) {
+  const body = dialog('任务详情');
+  state.detail = id;
+  body.append(el('p','正在读取…','subtle'));
+  await updateDetail(id);
+}
+async function updateDetail(id) {
+  const job = await api('jobs/' + id);
+  if (state.detail !== id || !$('modal').open) return;
+  const body = $('modal-body');
+  $('modal-title').textContent = tools[job.kind].name;
+  const time = job.started && job.ended ? ' · 耗时 ' + duration(job.ended - job.started) : '';
+  body.replaceChildren(between(label(job.name,date(job.created) + time),badge(job.status)));
+  const note = job.summary || (job.status === 'running' ? '容器正在处理文件，完成后这里会自动更新。' : '正在等待前面的任务完成。');
+  body.append(el('p',note,job.status === 'failed' ? 'error' : 'hint'));
+  if (job.result.text) body.append(el('pre',job.result.text));
+  if (job.result.preview) {
+    const wrap = el('div','','table-wrap'), table = el('table');
+    for (const [i,row] of job.result.preview.entries()) {
+      const tr = el('tr');
+      for (const value of row) tr.append(el(i ? 'td' : 'th',value));
+      table.append(tr);
+    }
+    wrap.append(table);
+    body.append(wrap,el('p','最多预览 12 列的统计值。完整结果请下载。','subtle'));
+  }
+  body.append(el('h3','文件'));
+  for (const file of job.files) {
+    const link = el('a',file.source ? '下载原件' : '下载结果', (file.source ? 'outline' : 'primary') + ' compact');
+    link.href = '/api/files/' + file.id;
+    link.download = file.name;
+    body.append(between(label(file.name,size(file.size)),link));
+  }
+  const controls = el('div','','actions');
+  if (active(job)) controls.append(action(job.status === 'queued' ? '取消排队' : '中断处理',async () => {
+    await api('cancel',{id});
+    toast('已请求停止。');
+    close();
+    await refresh();
+  },'danger compact'));
+  else {
+    state.detail = null;
+    controls.append(action('删除任务',() => confirmAction('删除任务','将删除该任务的原件、结果和预览。删除后无法恢复，今日使用量保持不变。','确认删除',async () => {
+      await api('remove',{id});
+      state.page = 0;
+      state.cursors = [''];
+    }),'danger compact'));
+  }
+  body.append(controls);
+}
+
+function memberSettings(user) {
+  const body = dialog('管理成员');
+  body.append(label(user.username,user.role === 'owner' ? '管理员' : user.disabled ? '已停用' : '普通成员'));
+  const form = el('form');
+  const field = (title, value, max) => {
+    const row = el('label',title), input = el('input');
+    Object.assign(input,{type:'number',min:1,max,required:true,value});
+    row.append(input);
+    form.append(row);
+    return input;
+  };
+  const daily = field('每日任务上限（1 至 500）',user.daily_limit,500);
+  const queue = field('未结束任务上限（1 至 10）',user.queue_limit,10);
+  const save = el('button','保存额度','primary');
+  form.append(save);
+  form.onsubmit = event => {
+    event.preventDefault();
+    void perform(save,async () => {
+      await api('admin/limits',{userId:user.id,daily:daily.valueAsNumber,queue:queue.valueAsNumber});
+      close();
+      toast('额度已更新。');
+      await refresh();
+    });
+  };
+  body.append(form);
+  if (user.role === 'owner') return;
+  const buttons = el('div','','actions');
+  const title = user.disabled ? '启用账号' : '停用账号';
+  buttons.append(action(title,() => confirmAction(title,
+    user.disabled ? user.username + ' 将可以重新登录。' : '将撤销 ' + user.username + ' 的登录，取消排队和中断正在处理的任务。',title,
+    () => api('admin/disable',{userId:user.id,disabled:!user.disabled})),'danger compact'));
+  if (user.sessions) buttons.append(action('退出全部设备',() => confirmAction('撤销登录','让 ' + user.username + ' 的所有设备立即退出，已提交的任务继续运行。','确认退出',
+    () => api('admin/revoke',{userId:user.id}))));
+  body.append(buttons);
+}
+$('issue').onclick = () => perform($('issue'),async () => {
+  const invite = await api('admin/invite',{});
+  const body = dialog('一次性邀请码');
+  const code = el('code',invite.code,'invitation');
+  const copy = action('复制邀请码',async () => {
+    await navigator.clipboard.writeText(invite.code);
+    copy.textContent = '已复制';
+  },'primary wide');
+  body.append(el('p','编号 ' + invite.id.slice(0,8) + ' · 有效至 ' + date(invite.expires),'subtle'),
+    code,copy,el('p','关闭后无法再次查看。仅在可信环境内测试，尚未开放公网。','hint'));
+  await refresh();
+});
+$('probe').onclick = () => perform($('probe'),async () => {
+  const result = await api('admin/probe',{});
+  toast(result.message);
+  await refresh();
+});
+function dashboard({users,tasks,invitations}) {
+  const names = new Map(users.map(u=>[u.id,u.username]));
+  const sum = field => users.reduce((n,u) => n + u.quota[field],0);
+  const stats = [['启用账号',users.filter(u=>!u.disabled).length],['今日任务',sum('today')],
+    ['累计处理时间',sum('elapsed') ? duration(sum('elapsed')) : '0 秒'],['文件占用',size(sum('storage'))]];
+  $('stats').replaceChildren(...stats.map(([title,value]) => {
+    const card = el('div',title,'stat');
+    card.append(el('strong',value));
+    return card;
+  }));
+  $('members').replaceChildren(...users.map(user => {
+    const q = user.quota;
+    const description = '今日 ' + q.today + ' / ' + q.daily + ' · 待处理 ' + q.pending + ' / ' + q.queue +
+      ' · 累计 ' + q.total + ' 项 · ' + size(q.storage) + ' · ' + user.sessions + ' 个登录';
+    return between(label(user.username,description),
+      el('span',user.disabled ? '已停用' : user.role === 'owner' ? '管理员' : '成员', 'badge ' + (user.disabled ? 'failed' : 'green')),
+      action('管理',() => memberSettings(user)));
+  }));
+  $('invitations').replaceChildren(...invitations.map(inv => between(
+    label('编号 ' + inv.id.slice(0,8),'有效至 ' + date(inv.expires)),
+    action('撤销',() => confirmAction('撤销邀请','撤销后，该邀请码将立即失效。','确认撤销',
+      () => api('admin/revoke-invite',{id:inv.id}))))));
+  if (!invitations.length) $('invitations').append(el('p','暂无有效邀请。','subtle'));
+  $('all-jobs').replaceChildren(...tasks.map(job => {
+    const row = between(label(names.get(job.user_id) + ' · ' + tools[job.kind].name,
+      date(job.created) + ' · ' + size(job.bytes)), badge(job.status));
+    if (active(job)) row.append(action('停止',() => confirmAction('停止任务','确认停止该成员的文件任务？','停止',
+      () => api('admin/cancel',{userId:job.user_id,id:job.id}))));
+    return row;
+  }));
+  if (!tasks.length) $('all-jobs').append(el('p','还没有任务。','subtle'));
+}
+function sessions(rows) {
+  $('security-info').textContent = state.me.username + ' · ' + (state.me.role === 'owner' ? '管理员' : '普通成员');
+  $('sessions').replaceChildren(...rows.map(item => between(
+    label(item.client,'登录于 ' + date(item.created) + ' · ' + date(item.expires) + ' 到期'),
+    item.id === state.me.sessionId ? el('span','当前设备','badge green') : action('退出',() => confirmAction(
+      '退出该设备','此设备需要重新登录才能使用工作台。','退出',() => api('revoke',{id:item.id})))
+  )));
+}
+$('password-form').onsubmit = async event => {
+  event.preventDefault();
+  const button = event.submitter;
+  button.disabled = true;
+  $('password-error').textContent = '';
+  try {
+    await api('password',{password:$('current').value,replacement:$('replacement').value,code:$('otp').value.trim()});
+    leave();
+  } catch (e) { $('password-error').textContent = e.message; }
+  finally { button.disabled = false; }
+};
+$('logout').onclick = () => perform($('logout'),async () => { await api('logout',{}); leave(); });
+
+function navigate(view) {
+  if (view === 'admin' && state.me?.role !== 'owner') return;
+  state.view = view;
+  $('password-form').reset();
+  $('password-error').textContent = '';
+  for (const button of document.querySelectorAll('[data-view]')) {
+    const selected = button.dataset.view === view;
+    $(button.dataset.view).hidden = !selected;
+    if (selected) {
+      button.setAttribute('aria-current','page');
+      document.title = button.textContent + ' · Private AI Workspace';
+    } else button.removeAttribute('aria-current');
+  }
+  void refresh();
+}
+for (const button of document.querySelectorAll('[data-view]')) button.onclick = () => navigate(button.dataset.view);
+async function refresh() {
+  const rev = ++state.revision;
+  try {
+    const me = await api('me');
+    if (rev !== state.revision) return;
+    if (state.me && me.sessionId !== state.me.sessionId) return leave();
+    state.me = me;
+    $('loading').hidden = true;
+    $('admin-tab').hidden = me.role !== 'owner';
+    $('account-name').textContent = me.username;
+    $('avatar').textContent = me.username[0].toUpperCase();
+    $('health').textContent = me.runner.message;
+    $('health').className = 'badge ' + (me.runner.ready ? 'green' : 'failed');
+    const view = state.view;
+    $(view).hidden = false;
+    const path = view === 'security' ? 'sessions' : view === 'admin' ? 'admin/dashboard' :
+      'jobs' + (state.page ? '?before=' + encodeURIComponent(state.cursors[state.page]) : '');
+    const data = await api(path);
+    if (rev !== state.revision) return;
+    if (view === 'files') listJobs(data);
+    else if (view === 'security') sessions(data);
+    else dashboard(data);
+    $('page-error').textContent = '';
+    if (state.detail) await updateDetail(state.detail);
+  } catch (error) {
+    if (!state.expired && rev === state.revision) $('page-error').textContent = error.message;
+  }
+}
+$('refresh').onclick = () => perform($('refresh'),refresh);
+chooseTool();
+await refresh();
+if (typeof EventSource !== 'undefined' && !state.expired) {
+  const events = state.events = new EventSource('/api/events');
+  events.onmessage = event => {
+    if (event.data === 'expired') return leave();
+    if (event.data === 'heartbeat' || state.expired) return;
+    clearTimeout(refreshTimeout);
+    refreshTimeout = setTimeout(refresh,160);
+  };
+}
+window.addEventListener('pagehide', () => {
+  state.events?.close();
+  document.body.replaceChildren();
+});
+window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
+document.addEventListener('visibilitychange',() => { if (!document.hidden && !state.expired) void refresh(); });
+async function poll() {
+  if (state.expired) return;
+  if (!document.hidden) await refresh();
+  setTimeout(poll,state.events?.readyState === 1 ? 30000 : 5000);
+}
+setTimeout(poll,5000);

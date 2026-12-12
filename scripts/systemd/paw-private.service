@@ -1,0 +1,20 @@
+[Unit]
+Description=Private AI Workspace accounts and offline file tools
+Wants=paw-docker.service
+After=paw-docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/private-ai-workspace
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PAW_PORT=14311
+ExecStart=%h/.local/bin/node private-server.mjs
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

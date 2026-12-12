@@ -1,2 +1,3 @@
 import {build} from 'esbuild';
+await build({entryPoints:['frontend/qr.js'],bundle:true,format:'esm',outfile:'public/qr.js',minify:true,legalComments:'eof'});
 await build({entryPoints:['frontend/rich.js'],bundle:true,format:'esm',outfile:'public/rich.js',minify:true,legalComments:'eof',loader:{'.woff2':'file','.woff':'file','.ttf':'file'},assetNames:'fonts/[name]-[hash]'});

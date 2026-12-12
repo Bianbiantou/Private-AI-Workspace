@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>文件任务 · Private AI Workspace</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/accounts.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="bar-inner">
+      <span class="brand"><img src="/mark.svg" alt="" width="36" height="36">Private AI Workspace</span>
+      <nav aria-label="工作台">
+        <button data-view="files" aria-current="page">文件任务</button>
+        <button data-view="admin" id="admin-tab" hidden>成员管理</button>
+        <button data-view="security">账号安全</button>
+      </nav>
+      <div class="identity"><span id="avatar" class="avatar"></span><strong id="account-name"></strong><button id="logout" class="link">退出登录</button></div>
+    </div>
+  </header>
+  <main class="desk">
+    <div id="loading" role="status">正在读取工作台…</div>
+    <section id="files" hidden>
+      <div class="page-title">
+        <div><h1>文件任务</h1><p class="subtle">文件在服务器的独立容器内离线处理，不消耗 AI 额度。</p></div>
+        <span id="health" class="badge muted" role="status">正在检查容器</span>
+      </div>
+      <div class="desk-grid">
+        <section class="panel new-job">
+          <h2>新建任务</h2>
+          <form id="job-form">
+            <fieldset class="tool-grid">
+              <legend class="visually-hidden">选择工具</legend>
+              <label>
+                <input type="radio" name="tool" value="summary" checked>
+                <span class="tool"><span class="glyph green"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M9 15V9m5 6V4m5 11v-4"/></svg></span>
+                  <span>表格汇总<small>CSV · TSV · Excel</small></span></span>
+              </label>
+              <label>
+                <input type="radio" name="tool" value="convert">
+                <span class="tool"><span class="glyph blue"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16l-4-4M20 16H4l4 4"/></svg></span>
+                  <span>格式转换<small>CSV ⇄ Excel</small></span></span>
+              </label>
+              <label>
+                <input type="radio" name="tool" value="extract">
+                <span class="tool"><span class="glyph amber"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4"/></svg></span>
+                  <span>正文提取<small>PDF · Word</small></span></span>
+              </label>
+              <label>
+                <input type="radio" name="tool" value="checksum">
+                <span class="tool"><span class="glyph violet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c2 2 5 3 8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5c3 0 6-1 8-3ZM8.5 11.5l2.5 2.6 4.8-5"/></svg></span>
+                  <span>文件校验<small>SHA-256</small></span></span>
+              </label>
+            </fieldset>
+            <p class="tool-help" id="tool-help"></p>
+            <input type="file" id="pick" hidden>
+            <button type="button" class="drop" id="drop">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4M12 16V3m-5 5 5-5 5 5"/></svg>
+              <span id="pick-caption">选择文件或拖到这里</span>
+              <small id="pick-hint"></small>
+            </button>
+            <div class="file-choice" id="choice" hidden>
+              <div><strong id="filename"></strong><small id="filesize"></small></div>
+              <button type="button" id="remove-choice" class="link">移除</button>
+            </div>
+            <button class="primary wide" id="run" disabled>开始处理</button>
+            <p id="job-error" role="alert" class="error"></p>
+          </form>
+          <div class="meters">
+            <div><div class="between"><span>今日任务</span><strong id="quota-label">—</strong></div><progress id="quota-value" aria-label="今日任务使用量"></progress></div>
+            <div><div class="between"><span>文件空间</span><strong id="space-label">—</strong></div><progress id="space-value" aria-label="文件空间使用量"></progress></div>
+          </div>
+        </section>
+        <section class="panel history">
+          <div class="between"><h2>我的任务</h2><button id="refresh" class="outline compact">刷新</button></div>
+          <p class="subtle" id="queue-info"></p>
+          <div id="empty" class="empty" hidden>
+            <svg viewBox="0 0 112 88" aria-hidden="true" fill="none">
+              <path d="M15 20q0-5 5-5h31l8 10h32q6 0 6 6v40H15Z" fill="#c8dfd5"/>
+              <path d="M32 6h47v50H32Z" fill="white" stroke="#8cae9f" transform="rotate(8 56 35)"/>
+              <path d="M43 19l25 4m-26 5 19 3" stroke="#87ab9a" stroke-width="3" stroke-linecap="round"/>
+              <path d="m14 70-5-28q-1-5 5-5h84q6 0 5 5l-5 28q-1 6-7 6H21q-6 0-7-6Z" fill="#e1eee8" stroke="#8cae9f"/>
+              <path d="M48 54h16" stroke="#8cae9f" stroke-width="4" stroke-linecap="round"/>
+            </svg>
+            <strong>还没有任务</strong><p>提交文件后，可在这里查看进度和下载结果。</p>
+          </div>
+          <div id="job-list"></div>
+          <div id="pagination" class="between" hidden><button id="newer" class="outline compact">上一页</button><span id="page"></span><button id="older" class="outline compact">下一页</button></div>
+        </section>
+      </div>
+    </section>
+    <section id="admin" hidden>
+      <div class="page-title">
+        <div><h1>成员管理</h1><p class="subtle">管理邀请、额度和登录会话。其他成员的文件与预览仅本人可见。</p></div>
+        <button id="issue" class="primary">＋ 生成邀请码</button>
+      </div>
+      <div class="stats" id="stats"></div>
+      <section class="panel group"><div class="between"><h2>工作台成员</h2><button id="probe" class="outline compact">检查离线容器</button></div><div id="members"></div></section>
+      <section class="panel group"><h2>未使用的邀请</h2><p class="subtle">邀请码仅在生成时显示一次，有效期 24 小时。</p><div id="invitations"></div></section>
+      <section class="panel group"><h2>任务调度</h2><p class="subtle">显示未结束任务和最近 30 条记录。所有成员共用一条队列。</p><div id="all-jobs"></div></section>
+    </section>
+    <section id="security" hidden>
+      <div class="page-title"><div><h1>账号安全</h1><p class="subtle" id="security-info"></p></div><span class="badge green">双重验证已启用</span></div>
+      <div class="desk-grid">
+        <section class="panel group">
+          <h2>修改密码</h2>
+          <p class="subtle">修改后所有设备都将退出。请等待下一枚动态码再登录。</p>
+          <form id="password-form">
+            <label>当前密码<input id="current" type="password" autocomplete="current-password" required maxlength="256"></label>
+            <label>新密码<input id="replacement" type="password" autocomplete="new-password" required minlength="12" maxlength="256" placeholder="12 至 128 个字符"></label>
+            <label>动态码<input id="otp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required placeholder="输入最新的 6 位动态码"></label>
+            <button class="primary wide">保存并退出所有设备</button>
+            <p class="error" id="password-error" role="alert"></p>
+          </form>
+        </section>
+        <section class="panel group">
+          <h2>登录设备</h2><p class="subtle">单次登录有效期 12 小时，最多同时保留 5 个会话。</p>
+          <div id="sessions"></div>
+          <div class="hint"><strong>更换验证器</strong><p>退出登录后选择「更换验证器」，输入账号、密码和一份恢复码。完成后旧设备和整批旧恢复码将失效。</p></div>
+        </section>
+      </div>
+    </section>
+    <p class="error" id="page-error" role="alert"></p>
+  </main>
+  <dialog id="modal" aria-labelledby="modal-title">
+    <div class="between"><h2 id="modal-title"></h2><button class="close" id="close" aria-label="关闭">×</button></div>
+    <div id="modal-body"></div>
+    <p id="modal-error" role="alert" class="error"></p>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+  <script type="module" src="/private.js"></script>
+</body>
+</html>
