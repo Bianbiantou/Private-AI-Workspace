@@ -6,7 +6,7 @@ const forms = {
   setup:['初始化管理员','首次使用需要设置密码，并绑定身份验证器。','下一步，绑定验证器'],
   enroll:['邀请注册','设置账号和密码后，使用身份验证器完成注册。','下一步，绑定验证器'],
   recover:['更换验证器','输入密码和一份恢复码，验证成功后可绑定新的验证器。','下一步，重新绑定'],
-  login:['登录工作台','请使用工作台账号和身份验证器中的动态码。','登录'],
+  login:['欢迎回来','使用工作台账号和动态码登录。','登录'],
   pair:['绑定身份验证器','用手机验证器扫描二维码。若在同一设备操作，可手动输入密钥。请勿分享二维码或密钥。'],
   backup:['保存恢复码','仅显示一次。请将这 8 份恢复码离线保存。遗失验证器时，用密码和任一恢复码重新绑定，整批旧码将失效。']
 };
@@ -18,7 +18,19 @@ function clearPair() {
   $('verify').value = '';
   ticket = null;
 }
+function maskPassword(visible) {
+  $('password').type = visible ? 'text' : 'password';
+  $('show-password').setAttribute('aria-pressed',String(visible));
+}
+$('show-password').onclick = () => maskPassword($('password').type === 'password');
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) maskPassword(false);
+});
+$('retry').onclick = () => location.reload();
 function show(page) {
+  maskPassword(false);
+  document.body.dataset.screen = page;
+  if (mode) document.dispatchEvent(new window.Event('paw-step'));
   mode = page;
   error('');
   clearPair();
@@ -47,6 +59,8 @@ function show(page) {
   $('code').placeholder = login ? '验证器中的 6 位数字' : '输入一份恢复码';
   $('code').inputMode = login ? 'numeric' : 'text';
   $('code').maxLength = login ? 6 : 32;
+  if (login) $('code').pattern = '[0-9]{6}';
+  else $('code').removeAttribute('pattern');
   $('access-submit').textContent = button || '';
   $('pair').hidden = page !== 'pair';
   $('backup').hidden = page !== 'backup';
@@ -71,10 +85,10 @@ async function submit(path, body) {
     $('verify').focus({preventScroll:true});
   } else if (result.recoveryCodes) {
     show('backup');
-    showRecovery($('backup'),result.recoveryCodes,() => location.replace('/'),'我已安全保存，进入工作台');
+    showRecovery($('backup'),result.recoveryCodes,() => location.replace('/?enter'),'我已安全保存，进入工作台');
   } else {
     if (!(await fetch('/api/me')).ok) throw new Error('浏览器没有保存登录状态，请使用支持本机安全 Cookie 的浏览器。');
-    location.replace('/');
+    location.replace('/?enter');
   }
 }
 for (const form of document.querySelectorAll('form')) form.onsubmit = async event => {
@@ -86,17 +100,22 @@ for (const form of document.querySelectorAll('form')) form.onsubmit = async even
     return error('两次输入的密码不一致。');
   }
   busy = true;
-  document.querySelectorAll('button').forEach(b => { b.disabled = true; });
+  maskPassword(false);
+  form.setAttribute('aria-busy','true');
+  document.querySelectorAll('.access-card button').forEach(b => { b.disabled = true; });
   try {
     if (form.id === 'pair') await submit('confirm',{ticket,code:$('verify').value.trim()});
     else await submit(mode === 'setup' ? 'enroll' : mode, {
       invite:$('invite').value.trim(), username:$('username').value,
       password:$('password').value, code:$('code').value.trim()
     });
-  } catch (e) { error(e.message); }
+  } catch (e) {
+    error(e instanceof TypeError ? '连接中断。请检查网络，确认登录状态后再试。' : e.message);
+  }
   finally {
     busy = false;
-    document.querySelectorAll('button').forEach(b => { b.disabled = false; });
+    form.removeAttribute('aria-busy');
+    document.querySelectorAll('.access-card button').forEach(b => { b.disabled = false; });
   }
 };
 window.addEventListener('pagehide', () => {
@@ -105,12 +124,16 @@ window.addEventListener('pagehide', () => {
 });
 window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 try {
-  const response = await fetch('/api/setup');
+  const response = await fetch('/api/setup',{signal:AbortSignal.timeout?.(12000)});
   if (!response.ok) throw new Error();
   const setup = await response.json();
   initialized = setup.initialized;
   $('access-scope').textContent = setup.tailnet ? 'Tailscale 私网' : '本机访问';
   // A cross-site navigation can withhold Strict cookies until our first same-origin request.
-  if (setup.signedIn) location.replace('/');
+  if (setup.signedIn) location.replace('/?enter');
   else show(initialized ? 'login' : 'setup');
-} catch { error('暂时无法连接服务器，请刷新页面。'); }
+} catch {
+  $('form-title').textContent = '暂时无法连接';
+  $('form-intro').textContent = '请检查网络和私网连接，再试一次。';
+  $('retry').hidden = false;
+}

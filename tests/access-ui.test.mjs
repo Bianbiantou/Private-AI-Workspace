@@ -47,6 +47,13 @@ test('首次注册界面本地绘制二维码，验证后只呈现一次恢复�
   $('invite').value = invitation.code;
   $('username').value = 'owner';
   $('password').value = randomBytes(24).toString('hex');
+  $('show-password').click();
+  assert.equal($('password').type,'text');
+  assert.equal($('password').getAttribute('spellcheck'),'false');
+  assert.equal($('show-password').getAttribute('aria-pressed'),'true');
+  window.document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal($('password').type,'password');
+  assert.equal($('show-password').getAttribute('aria-pressed'),'false');
   $('repeat').value = 'not-the-same';
   await $('credentials').onsubmit({preventDefault(){}});
   assert.match($('auth-error').textContent,/不一致/);

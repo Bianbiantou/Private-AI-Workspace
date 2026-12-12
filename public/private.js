@@ -35,9 +35,10 @@ function label(text, note) {
 function badge(status) { return el('span',states[status], 'badge ' + status); }
 const state = {
   me:null, view:'files', file:null, sending:false, transfer:null, disconnected:false, taskId:null, quota:null, page:0,
-  cursors:[''], more:null, revision:0, events:null, expired:false, detail:null
+  cursors:[''], more:null, revision:0, events:null, expired:false, detail:null,
+  query:'', filter:'all', listKey:null, detailRevision:0, detailKey:null
 };
-let messageTimeout, refreshTimeout, clearRecovery;
+let messageTimeout, refreshTimeout, searchTimeout, clearRecovery;
 function toast(message) {
   window.clearTimeout(messageTimeout);
   $('toast').textContent = message;
@@ -47,11 +48,13 @@ function toast(message) {
 function leave() {
   if (state.expired) return;
   state.expired = true;
+  clearTimeout(searchTimeout);
+  clearTimeout(refreshTimeout);
   state.events?.close();
   state.transfer?.abort();
   clearRecovery?.();
   document.body.replaceChildren();
-  location.replace('/');
+  location.replace('/?enter');
 }
 async function api(path, data) {
   const headers = {};
@@ -87,6 +90,7 @@ async function perform(button, run) {
 }
 function dialog(title) {
   state.detail = null;
+  state.detailKey = null;
   $('modal-title').textContent = title;
   $('modal-error').textContent = '';
   $('modal-body').replaceChildren();
@@ -119,7 +123,7 @@ function setMeters(q) {
   $('space-label').textContent = size(q.storage) + ' / ' + size(q.storageLimit);
   $('space-value').max = q.storageLimit;
   $('space-value').value = q.storage;
-  $('queue-info').textContent = '未结束 ' + q.pending + ' / ' + q.queue + ' · 每日额度于北京时间零点重置';
+  $('queue-info').textContent = '排队和处理中 ' + q.pending + ' / ' + q.queue + ' · 额度每天在北京时间零点重置';
   updateRun();
 }
 const chosen = () => $('job-form').elements.tool.value;
@@ -132,6 +136,8 @@ function updateRun() {
   if (q?.today >= q?.daily) reason = '已达今日额度';
   if (state.disconnected) reason = '等待重新连接';
   $('run').textContent = state.sending ? '正在上传…' : reason || '开始处理';
+  $('run').classList.toggle('sending',state.sending);
+  $('choice').setAttribute('aria-busy',String(state.sending));
   $('run').disabled = state.sending || !!reason || !state.file;
   $('drop').disabled = $('remove-choice').disabled = state.sending;
   $('sample').hidden = !!state.file || !['summary','convert'].includes(chosen());
@@ -234,8 +240,7 @@ $('job-form').onsubmit = async event => {
   } finally { state.transfer = null; state.sending = false; updateRun(); }
   if (state.expired) return;
   chooseFile(null);
-  state.page = 0;
-  state.cursors = [''];
+  resetSearch();
   toast(active(job) ? '已加入处理队列。' : '已找到提交记录，请查看任务状态。');
   await refresh();
   if (window.matchMedia?.('(max-width:800px)').matches && state.view === 'files' && !state.expired) {
@@ -243,16 +248,83 @@ $('job-form').onsubmit = async event => {
   }
 };
 
+function filterJobs() {
+  clearTimeout(searchTimeout);
+  state.query = $('job-search').value.trim();
+  state.filter = $('job-filter').value;
+  state.page = 0;
+  state.cursors = [''];
+  state.more = null;
+  return refresh();
+}
+function resetSearch() {
+  clearTimeout(searchTimeout);
+  state.query = $('job-search').value = '';
+  state.filter = $('job-filter').value = 'all';
+  state.page = 0;
+  state.cursors = [''];
+  state.more = null;
+}
+$('job-search').oninput = event => {
+  clearTimeout(searchTimeout);
+  if (!event.isComposing) searchTimeout = setTimeout(filterJobs,220);
+};
+$('job-search').oncompositionend = () => {
+  clearTimeout(searchTimeout);
+  searchTimeout = setTimeout(filterJobs,220);
+};
+$('job-search').onkeydown = event => {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === 'Enter') { event.preventDefault(); void filterJobs(); }
+  else if (event.key === 'Escape') {
+    event.preventDefault();
+    $('job-search').value = '';
+    void filterJobs();
+  }
+};
+$('job-filter').onchange = filterJobs;
+$('clear-search').onclick = () => { resetSearch(); $('job-search').focus(); return refresh(); };
+document.addEventListener('keydown',event => {
+  if (event.isComposing || (!event.ctrlKey && !event.metaKey) || event.key.toLowerCase() !== 'k' ||
+      state.view !== 'files' || $('files').hidden || document.querySelector('dialog[open]')) return;
+  event.preventDefault();
+  $('job-search').focus();
+  $('job-search').select();
+});
 function listJobs({rows,quota,more}) {
   setMeters(quota);
-  $('empty').hidden = rows.length > 0;
-  $('job-list').replaceChildren(...rows.map(job => {
-    const item = action('',() => showJob(job.id),'job-row');
-    const icon = document.querySelector('input[value="' + job.kind + '"] + .tool .glyph').cloneNode(true);
-    item.append(icon,label(job.name,[tools[job.kind].name,date(job.created),size(job.bytes)].join(' · ')),badge(job.status));
-    return item;
-  }));
   state.more = more && rows.at(-1)?.id;
+  const filtered = state.query || state.filter !== 'all';
+  const key = JSON.stringify([state.page,state.query,state.filter,rows,more]);
+  if (key === state.listKey) return;
+  state.listKey = key;
+  $('empty').hidden = rows.length > 0;
+  $('empty-title').textContent = filtered ? '没有匹配的任务' : '还没有任务';
+  $('empty-note').textContent = filtered ? '试试其他文件名，或切换任务状态。' : '提交文件后，就能在这里查看进度和下载结果。';
+  $('clear-search').hidden = !filtered;
+  $('result-note').textContent = rows.length ? '本页 ' + rows.length + ' 条任务' : $('empty-title').textContent;
+  const list = $('job-list');
+  const previous = document.activeElement?.dataset.job;
+  const oldRows = new Map([...list.children].map(node=>[node.dataset.job,node]));
+  const fragment = document.createDocumentFragment();
+  for (const job of rows) {
+    let item = oldRows.get(job.id);
+    if (!item) {
+      item = action('',() => showJob(job.id),'job-row');
+      item.dataset.job = job.id;
+      item.title = job.name;
+      const icon = document.querySelector('input[value="' + job.kind + '"] + .tool .glyph').cloneNode(true);
+      item.append(icon,label(job.name,[tools[job.kind].name,date(job.created),size(job.bytes)].join(' · ')),badge(job.status));
+    } else if (!item.lastElementChild.classList.contains(job.status)) {
+      item.lastElementChild.replaceWith(badge(job.status));
+    }
+    fragment.append(item);
+  }
+  list.replaceChildren(fragment);
+  if (previous) {
+    const current = oldRows.get(previous);
+    (current?.isConnected ? current : $('job-search')).focus({preventScroll:true});
+  }
   $('pagination').hidden = !state.page && !more;
   $('newer').disabled = !state.page;
   $('page').textContent = '第 ' + (state.page + 1) + ' 页';
@@ -272,17 +344,35 @@ async function showJob(id) {
   await updateDetail(id);
 }
 async function updateDetail(id) {
+  const rev = ++state.detailRevision;
   const job = await api('jobs/' + id);
-  if (state.detail !== id || !$('modal').open) return;
+  if (state.detail !== id || !$('modal').open || rev !== state.detailRevision) return;
+  const key = JSON.stringify(job);
+  if (state.detailKey === key) return;
+  state.detailKey = key;
   const body = $('modal-body');
   $('modal-title').textContent = tools[job.kind].name;
   const time = job.started && job.ended ? ' · 耗时 ' + duration(job.ended - job.started) : '';
   body.replaceChildren(between(label(job.name,date(job.created) + time),badge(job.status)));
   const note = job.summary || (job.status === 'running' ? '容器正在处理文件，完成后这里会自动更新。' : '正在等待前面的任务完成。');
   body.append(el('p',note,job.status === 'failed' ? 'error' : 'hint'));
-  if (job.result.text) body.append(el('pre',job.result.text));
+  if (job.result.text) {
+    const copy = action(job.kind==='checksum' ? '复制校验值' : '复制预览',async () => {
+      try {
+        await navigator.clipboard.writeText(job.result.text);
+        copy.textContent = '已复制';
+      } catch { $('modal-error').textContent = '无法使用剪贴板，请选择预览内容手动复制。'; }
+    },'link');
+    const title = between(el('h3',job.kind==='checksum' ? 'SHA-256' : '正文预览'),copy);
+    title.className='between';
+    const pre = el('pre',job.result.text);
+    pre.tabIndex = 0;
+    body.append(title,pre);
+  }
   if (job.result.preview) {
     const wrap = el('div','','table-wrap'), table = el('table');
+    wrap.tabIndex = 0;
+    table.setAttribute('aria-label','汇总预览');
     for (const [i,row] of job.result.preview.entries()) {
       const tr = el('tr');
       for (const value of row) tr.append(el(i ? 'td' : 'th',value));
@@ -474,6 +564,7 @@ $('logout').onclick = () => perform($('logout'),async () => { await api('logout'
 
 function navigate(view) {
   if (view === 'admin' && state.me?.role !== 'owner') return;
+  if (state.view === view) return refresh();
   state.view = view;
   $('password-form').reset();
   $('password-error').textContent = '';
@@ -485,6 +576,7 @@ function navigate(view) {
       document.title = button.textContent + ' · Private AI Workspace';
     } else button.removeAttribute('aria-current');
   }
+  if (document.documentElement.scrollTop>0) window.scrollTo(0,0);
   return refresh();
 }
 for (const button of document.querySelectorAll('[data-view]')) button.onclick = () => navigate(button.dataset.view);
@@ -514,9 +606,11 @@ async function refresh() {
     $('health').className = 'badge ' + (me.runner.ready ? 'green' : 'failed');
     const view = state.view;
     $(view).hidden = false;
+    const before = state.cursors[state.page];
+    const search = view === 'files' && (state.query || state.filter !== 'all');
     const path = view === 'security' ? 'sessions' : view === 'admin' ? 'admin/dashboard' :
-      'jobs' + (state.page ? '?before=' + encodeURIComponent(state.cursors[state.page]) : '');
-    const data = await api(path);
+      search ? 'jobs/search' : 'jobs' + (before ? '?before=' + encodeURIComponent(before) : '');
+    const data = await api(path,search ? {before,query:state.query,filter:state.filter} : undefined);
     if (state.expired || rev !== state.revision) return;
     connection(true);
     if (view === 'files') listJobs(data);
@@ -545,6 +639,8 @@ if (typeof EventSource !== 'undefined' && !state.expired) {
 }
 window.addEventListener('pagehide', () => {
   state.expired = true;
+  clearTimeout(searchTimeout);
+  clearTimeout(refreshTimeout);
   state.events?.close();
   state.transfer?.abort();
   document.body.replaceChildren();

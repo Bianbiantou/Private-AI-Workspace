@@ -69,7 +69,13 @@ export class Jobs {
     const {storage} = this.db.prepare('SELECT coalesce(sum(size),0) AS storage FROM files WHERE user_id=?').get(user.id);
     return {...counts, daily:user.daily_limit, queue:user.queue_limit, reset:start + day, storage, storageLimit};
   }
-  list(user, before = '') {
+  list(user, before = '', {query='',filter='all'} = {}) {
+    const groups = new Map([
+      ['all','1'], ['active',active], ['completed',"status='completed'"],
+      ['stopped',"status IN ('failed','interrupted','cancelled')"]
+    ]);
+    check(typeof query === 'string' && query.length<=200 && groups.has(filter),'无效的搜索条件。');
+    check(before == null || before === '' || validId(before),'记录编号无效。');
     const limit = 20;
     let cursor = Number.MAX_SAFE_INTEGER;
     if (before) {
@@ -77,7 +83,8 @@ export class Jobs {
       check(cursor, '任务不存在。', 404);
     }
     const rows = this.db.prepare(`SELECT ${listed} FROM tasks WHERE user_id=? AND removed=0
-      AND rowid<? ORDER BY rowid DESC LIMIT ?`).all(user.id, cursor, limit + 1);
+      AND rowid<? AND (${groups.get(filter)}) AND instr(lower(name), lower(?))>0
+      ORDER BY rowid DESC LIMIT ?`).all(user.id, cursor, query.trim(), limit + 1);
     return {rows:rows.slice(0,limit), more:rows.length > limit, quota:this.quota(user)};
   }
   detail(userId, id) {

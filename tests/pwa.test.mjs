@@ -35,6 +35,14 @@ test('账号版两个入口引用同一份安装清单，图标格式、尺寸�
     assert.equal(bytes.toString('ascii',1,4),'PNG');
     assert.equal([bytes.readUInt32BE(16),bytes.readUInt32BE(20)].join('x'),sizes);
   }
+  for (const name of ['appearance.js','fold.js','identity.js','design.css','mark.svg']) {
+    const asset=await fetch(base+'/'+name);
+    assert.equal(asset.status,200);
+    assert.equal(asset.headers.get('cache-control'),'no-store');
+    const mime=name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'image/svg+xml';
+    assert.equal(asset.headers.get('content-type').split(';')[0],mime);
+    assert.equal(await asset.text(),readFileSync(new URL('../public/'+name,import.meta.url),'utf8'));
+  }
   const script = await fetch(base+'/paw-worker.js');
   assert.equal(script.status,200);
   assert.match(script.headers.get('content-type'),/javascript/);
@@ -74,5 +82,8 @@ test('离线提示只处理首页导航，不保存会话、文件、API 或任�
   assert.equal(offline.status,503);
   assert.equal(offline.headers.get('cache-control'),'no-store');
   assert.match(await offline.text(),/重新连接/);
-  assert.equal(calls,2);
+  const returning = await handle(origin+'/?enter');
+  assert.equal(returning.status,503);
+  assert.match(await returning.text(),/暂时无法连接工作台/);
+  assert.equal(calls,3);
 });

@@ -126,9 +126,18 @@ test('跨账号下载和删除被拒绝，重复提交幂等，退出或撤销�
   const detail = await (await alice.get('jobs/'+job.id)).json();
   assert.equal(detail.status,'completed',detail.summary);
   assert.equal(detail.files.length,2);
+  const search = {filter:'completed',query:'PRIvate.csv'};
+  const found = await alice.post('jobs/search',search);
+  assert.equal(found.headers.get('cache-control'),'no-store');
+  assert.deepEqual((await found.json()).rows.map(row=>row.id),[job.id]);
+  assert.equal((await alice.post('jobs/search',search,{'X-PAW-CSRF':''})).status,403);
+  assert.equal((await alice.post('jobs/search',search,{'X-PAW-Session':''})).status,401);
+  assert.equal((await alice.post('jobs/search',{...search,filter:'missing'})).status,400);
   assert.equal((await (await bob.get('jobs')).json()).rows.length,0);
   for (const other of [owner,bob]) {
     assert.equal((await other.get('jobs/'+job.id)).status,404);
+    assert.equal((await (await other.post('jobs/search',search)).json()).rows.length,0);
+    assert.equal((await other.post('jobs/search',{...search,before:job.id})).status,404);
     assert.equal((await other.post('remove',{id:job.id})).status,404);
     for (const file of detail.files) assert.equal((await other.get('files/'+file.id)).status,404);
   }

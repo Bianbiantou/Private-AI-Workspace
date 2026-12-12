@@ -9,6 +9,8 @@ import {checkServe, validateOrigin} from './tailnet.mjs';
 
 const root = import.meta.dirname;
 const files = new Map([
+  ['/design.css','text/css'], ['/appearance.js','text/javascript'],
+  ['/identity.js','text/javascript'], ['/fold.js','text/javascript'],
   ['/accounts.css','text/css'], ['/access.js','text/javascript'],
   ['/qr.js','text/javascript'], ['/private.js','text/javascript'], ['/mark.svg','image/svg+xml'],
   ['/recovery.js','text/javascript'], ['/pwa.js','text/javascript'], ['/paw-worker.js','text/javascript'],
@@ -202,6 +204,11 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
       }
       const body = await payload(req);
       requireSession(secret);
+      // Keep filenames out of URLs and logs. Searching never notifies other clients.
+      if (path === '/api/jobs/search') {
+        check(same(session.sessionId,req.headers['x-paw-session']),expired,401);
+        return json(res,jobs.list(session,body.before,body));
+      }
       if (['/api/revoke','/api/cancel','/api/remove','/api/admin/revoke-invite','/api/admin/cancel'].includes(path)) {
         check(validId(body.id),'记录编号无效。');
       }

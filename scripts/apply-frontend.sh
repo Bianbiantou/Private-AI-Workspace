@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Invoked from the workspace by Update-PAW.cmd, using a verified bundle.
+set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+tip=${1:?}
+base=${2:?}
+previous=$(git rev-parse --verify HEAD)
+[[ $tip =~ ^[0-9a-f]{40}$ && $base =~ ^[0-9a-f]{40}$ && $EUID != 0 ]]
+[[ $PWD == "$HOME/projects/private-ai-workspace" && -d .git ]] || exit 1
+git symbolic-ref -q HEAD >/dev/null || { echo '请先切回服务器原来的分支。' >&2; exit 1; }
+git merge-base --is-ancestor "$base" "$previous" &&
+  git merge-base --is-ancestor "$previous" "$tip" || {
+    echo '服务器版本不在此次升级路径中，已保留现状。' >&2; exit 1;
+  }
+[[ -z $(git status --porcelain) ]] || { echo '服务器目录存在本地改动，已停止。' >&2; exit 1; }
+for file in public/qr.js public/rich.js public/rich.css; do
+  [[ -s $file ]] || { echo '缺少已有的前端依赖，需先完成 PAW 初次安装。' >&2; exit 1; }
+done
+# No package, build, Docker or systemd installation changes in this release.
+git diff --quiet "$previous" "$tip" -- package.json pnpm-lock.yaml frontend build.mjs scripts/systemd
+systemctl --user list-units --no-legend paw-private.service >/dev/null
+services=()
+if systemctl --user is-active --quiet paw-private.service; then services+=(paw-private.service); fi
+if systemctl --user is-active --quiet private-ai-workspace.service; then services+=(private-ai-workspace.service); fi
+verify_running() {
+  local service port path ready
+  for service in "${services[@]}"; do
+    port=14311
+    if [[ $service == private-ai-workspace.service ]]; then port=14310; fi
+    ready=false
+    for _ in {1..30}; do
+      if curl --noproxy '*' -fs --max-time 2 "http://127.0.0.1:$port/identity.js" >/dev/null; then
+        ready=true
+        break
+      fi
+      sleep 1
+    done
+    [[ $ready == true ]] || return 1
+    systemctl --user is-active --quiet "$service" || return 1
+    for path in / /design.css /appearance.js /fold.js /mark.svg; do
+      curl --noproxy '*' -fsS --max-time 4 "http://127.0.0.1:$port$path" >/dev/null || return 1
+    done
+  done
+}
+if [[ $previous == "$tip" ]]; then
+  verify_running
+  echo '当前已经是目标版本。'
+  exit 0
+fi
+# Open the two databases read-only. Do not create an application instance or
+# consume an account session. Never print names, contents, secrets or prompts.
+node --no-warnings --input-type=module <<'NODE'
+import {DatabaseSync} from 'node:sqlite';
+import {existsSync} from 'node:fs';
+for(const [file,sql] of [
+  ['data/private/tasks.sqlite',"SELECT 1 FROM tasks WHERE status IN ('queued','running') LIMIT 1"],
+  ['data/app-server/history.sqlite',"SELECT 1 FROM requests WHERE status IN ('pending','approved','sending','sent') LIMIT 1"]
+]) {
+  if(!existsSync(file))continue;
+  const db=new DatabaseSync(file,{readOnly:true});
+  try {
+    if(db.prepare(sql).get()) {
+      console.error('工作台仍有任务，请等任务完成后再运行升级。');
+      process.exitCode=1;
+    }
+  } finally {db.close();}
+}
+NODE
+
+restore() {
+  local code=$?
+  trap - EXIT HUP INT TERM
+  if ((code!=0)); then
+    echo '更新未完成，正在恢复原版本和服务。' >&2
+    if [[ $(git rev-parse HEAD) == "$tip" && -z $(git status --porcelain) ]]; then
+      if ((${#services[@]})); then systemctl --user stop "${services[@]}" || true; fi
+      git reset --keep "$previous" || echo '无法自动回退，请检查本地改动。' >&2
+    fi
+    if ((${#services[@]})); then systemctl --user start "${services[@]}" || true; fi
+  fi
+  exit "$code"
+}
+trap restore EXIT
+trap 'exit 130' HUP INT TERM
+if ((${#services[@]})); then systemctl --user stop "${services[@]}"; fi
+git merge --ff-only --quiet "$tip"
+[[ $(git rev-parse HEAD) == "$tip" ]]
+node --no-warnings --test tests/appearance.test.mjs tests/chat-ui.test.mjs tests/file-search.test.mjs tests/access-ui.test.mjs tests/private-ui.test.mjs tests/pwa.test.mjs
+if ((${#services[@]})); then systemctl --user start "${services[@]}"; fi
+verify_running
+trap - EXIT HUP INT TERM
+echo "已验证版本 ${tip:0:8}，保留原来的分支、服务启用状态与网络设置。"

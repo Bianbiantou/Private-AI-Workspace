@@ -1,0 +1,99 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {setImmediate as flushed} from 'node:timers/promises';
+import {JSDOM} from 'jsdom';
+import {drafts} from '../public/drafts.js';
+
+test('草稿存储不可用时只回退到当前页面，删除后不会读回过期内容',t=>{
+  const key='test-local-only';
+  globalThis.localStorage={
+    getItem:()=> 'stale',
+    setItem(){throw new Error('blocked');},
+    removeItem(){throw new Error('blocked');}
+  };
+  t.after(()=>{delete globalThis.localStorage;});
+  drafts.setItem(key,'draft');
+  assert.equal(drafts.getItem(key),'draft');
+  drafts.removeItem(key);
+  assert.equal(drafts.getItem(key),null);
+});
+
+test('个人版的快捷草稿、键盘搜索、切换历史、触屏回车与发送互不干扰',async t=>{
+  const {window}=new JSDOM(readFileSync(new URL('../public/index.html',import.meta.url),'utf8'),
+    {url:'http://127.0.0.1:4310/'});
+  const {document}=window;
+  let touch=true;
+  const phone={matches:true,addEventListener(){}};
+  window.matchMedia=query=>query.includes('max-width')?phone:{matches:query.includes('coarse')&&touch};
+  const $=selector=>document.querySelector(selector);
+  const previous=globalThis.fetch;
+  Object.assign(globalThis,{window,document,localStorage:window.localStorage});
+  t.after(()=>{
+    window.close();
+    globalThis.fetch=previous;
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.localStorage;
+  });
+  const writes=[], conversations=[{id:'one',title:'旧对话',scope:'projectless',remote_id:'test'}];
+  const ack=Promise.withResolvers();
+  globalThis.fetch=async(path,options={})=>{
+    if(options.method==='POST')writes.push({path,body:JSON.parse(options.body)});
+    if(path==='/api/state')return Response.json({direct:true,connection:{ok:true},csrf:'fixture',
+      conversations,emails:[],models:[{id:'test',name:'测试模型',efforts:['high'],defaultEffort:'high'}],
+      notification:{email:'',enabled:false,version:0},pending:0});
+    if(path==='/api/conversations'){
+      const item={id:'two',...writes.at(-1).body};
+      conversations.push(item);
+      return Response.json(item);
+    }
+    if(path==='/api/requests')return ack.promise;
+    if(path.startsWith('/api/history'))return Response.json([{id:'sample',created:new Date().toISOString(),
+      payload:{text:'消息',model:'test',effort:'high',files:[]},status:'completed',reply:'**回复**'}]);
+    assert.fail(path);
+  };
+  await import('../public/app.js');
+  const key=(el,key,options={})=>el.dispatchEvent(new window.KeyboardEvent('keydown',
+    {key,bubbles:true,cancelable:true,...options}));
+  const message=$('#message');
+  assert.equal(message.readOnly,false);
+  assert.equal($('#send').disabled,true);
+  $('[data-prompt]').click();
+  const draft=message.value;
+  assert.match(draft,/摘要/);
+  assert.equal($('#send').disabled,false);
+  assert.equal(writes.length,0);
+  assert.equal(key(message,'Enter'),true);
+  touch=false;
+  assert.equal(key(message,'Enter',{isComposing:true}),true);
+  assert.equal(key(message,'Enter',{shiftKey:true}),true);
+  assert.deepEqual(writes,[]);
+  key(message,'k',{ctrlKey:true});
+  assert.ok(document.body.classList.contains('sidebar-open'));
+  assert.equal(document.activeElement,$('#search'));
+  $('#search').value='旧对话';
+  key($('#search'),'Enter');
+  await flushed();
+  assert.equal(document.body.classList.contains('sidebar-open'),false);
+  assert.equal($('#chat-title').textContent,'旧对话');
+  assert.equal($('#messages strong').textContent,'回复');
+  await $('.copy-reply').onclick();
+  assert.match($('#toast').textContent,/选择文字复制/);
+  assert.equal(message.value,'');
+  $('#quick-new').click();
+  assert.equal(message.value,draft);
+  assert.deepEqual(writes,[]);
+  const sending=$('#composer').onsubmit({preventDefault(){}});
+  await flushed();
+  assert.equal(message.readOnly,true);
+  assert.equal($('#send').disabled,true);
+  assert.deepEqual(writes.map(w=>w.path),['/api/conversations','/api/requests']);
+  assert.equal(writes.at(-1).body.text,draft);
+  ack.resolve(Response.json({ok:true}));
+  await sending;
+  assert.equal(message.readOnly,false);
+  assert.equal(message.value,'');
+  assert.equal($('#send').disabled,true);
+  assert.equal($('#messages').dataset.conversation,'two');
+});

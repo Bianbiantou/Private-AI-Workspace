@@ -1,38 +1,97 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Dot 网页工作台</title><link rel="stylesheet" href="/rich.css"><link rel="stylesheet" href="/style.css"></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+  <meta name="theme-color" content="#f7f7fa">
+  <title>Private AI Workspace</title>
+  <link rel="icon" href="/mark.svg">
+  <script src="/appearance.js"></script>
+  <link rel="stylesheet" href="/design.css">
+  <link rel="modulepreload" href="/fold.js">
+  <script type="module" src="/identity.js"></script>
+  <link rel="stylesheet" href="/rich.css">
+  <link rel="stylesheet" href="/style.css">
+</head>
 <body>
-<aside id="sidebar">
-  <div class="sidebar-heading"><strong>对话</strong><button id="close-sidebar" aria-label="收起对话列表">关闭</button></div>
+<aside id="sidebar" aria-label="对话侧栏">
+  <div class="sidebar-heading">
+    <button class="brand" type="button" data-replay aria-label="PAW · Private AI Workspace"><img data-landing src="/mark.svg" width="34" height="34" alt=""><span>PAW</span><small>Private AI<br>Workspace</small></button>
+    <button id="close-sidebar" class="icon-btn" aria-label="收起对话列表" title="收起对话列表"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+  </div>
   <select id="scope" aria-label="会话所属范围"><option value="workbench-project">选定项目</option><option value="projectless" selected>无项目</option></select>
-  <button id="new-chat" class="new-chat">＋ 新建对话</button>
-  <input id="search" class="search" placeholder="搜索对话" aria-label="搜索对话">
-  <div class="list-heading"><span>对话 <span id="count">0</span></span><button id="refresh" title="刷新对话列表" aria-label="刷新客户端对话">刷新</button></div>
+  <button id="new-chat" class="new-chat"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15.5 5.5 3 3M10 18l-4 1 1-4L18 4a2.2 2.2 0 0 1 3 3Z"/><path d="M13 4H6Q3 4 3 7v11q0 3 3 3h11q3 0 3-3v-6"/></svg>新建对话</button>
+  <label class="search"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.75"/><path d="m16 16 5 5"/></svg><input id="search" type="search" autocomplete="off" placeholder="搜索对话" aria-label="搜索对话" aria-keyshortcuts="Control+k Meta+k"><kbd>Ctrl K</kbd></label>
+  <div class="list-heading">
+    <span>对话记录 <span id="count">0</span></span>
+    <button id="refresh" class="icon-btn" title="刷新对话列表" aria-label="刷新客户端对话"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1.7 7m2-12v5h-5"/></svg></button>
+  </div>
   <nav id="conversation-list" aria-label="项目对话列表"></nav>
-  <div class="sidebar-bottom"><button id="connection">设置</button><span><i id="desktop-dot" class="status-dot"></i><span id="desktop-status">连接中</span></span></div>
+  <div class="sidebar-bottom">
+    <button id="connection" aria-haspopup="dialog"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></svg>连接设置</button>
+    <span><i id="desktop-dot" class="status-dot"></i><span id="desktop-status">连接中</span></span>
+  </div>
 </aside>
 <button id="sidebar-backdrop" aria-label="关闭对话列表" tabindex="-1"></button>
-<main>
-  <header><button id="menu" aria-label="展开对话列表">☰</button><h1 id="chat-title">新对话</h1><div class="header-actions">
-    <span id="dot-status">Dot 待连接</span>
-    <button id="open-tasks" hidden aria-haspopup="dialog"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 6 2 2 4-5M12 6h9M3 13h5m4 0h9M3 20h5m4 0h9"/></svg>任务<span id="task-count" hidden></span></button>
-    <button id="export" disabled title="导出本程序记录">导出</button>
-  </div></header>
-  <div id="notice" role="status"></div>
-  <section id="messages" aria-label="本程序聊天记录" aria-live="polite"><div class="empty"><h2>新对话</h2><p>直接输入消息，或选择左侧对话继续。</p></div></section>
-  <div class="compose-area">
-    <form id="composer">
-      <div id="attachments" class="attachments"></div>
-      <textarea id="message" placeholder="输入消息…" aria-label="消息内容" rows="2"></textarea>
-      <div class="compose-toolbar"><div class="compose-options">
-        <button type="button" id="add-file" title="单个文件不超过 50 MB">添加文件</button><input id="file-input" type="file" multiple hidden>
-        <select id="model" aria-label="模型" title="模型"></select><select id="effort" aria-label="推理强度" title="推理强度"></select>
-      </div><button type="submit" id="send">发送</button></div>
-    </form>
-    <div class="compose-footer"><label><input id="notify" type="checkbox" checked> 邮件通知</label><input id="email" type="email" list="email-options" aria-label="通知邮箱" placeholder="填写或修改通知邮箱" title="邮箱和开关同步到各端；取消勾选会停止尚未发出的通知"><span id="email-save-status" role="status" class="meta" aria-live="polite"></span><datalist id="email-options"></datalist><span class="keyboard-hint">Enter 发送 · Shift + Enter 换行</span></div>
+<main class="chat-shell">
+  <header>
+    <button id="menu" class="icon-btn" aria-label="展开对话列表" aria-controls="sidebar" aria-expanded="false"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+    <button id="quick-new" class="icon-btn" aria-label="新建对话" title="新建对话"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15.5 5.5 3 3M10 18l-4 1 1-4L18 4a2.2 2.2 0 0 1 3 3Z"/><path d="M13 4H6Q3 4 3 7v11q0 3 3 3h11q3 0 3-3v-6"/></svg></button>
+    <h1 id="chat-title">新对话</h1>
+    <div class="header-actions">
+      <span id="dot-status">正在连接</span>
+      <button id="open-tasks" hidden aria-haspopup="dialog"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6h11M10 12h11M10 18h11M3 6l1.7 1.7L7 4.5M3 12l1.7 1.7L7 10.5M3 18l1.7 1.7L7 16.5"/></svg>任务<span id="task-count" hidden></span></button>
+      <button id="export" class="icon-btn" disabled title="导出本程序记录" aria-label="导出对话"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15v3q0 2 2 2h10q2 0 2-2v-3M12 4v11m-4-4 4 4 4-4"/></svg></button>
+      <button type="button" class="icon-btn" data-appearance aria-label="外观设置" title="外观设置" aria-haspopup="dialog"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20Z"/><path d="M12 4.8a7.2 7.2 0 0 0 0 14.4Z" stroke="none" fill="currentColor"/></svg></button>
+    </div>
+  </header>
+  <div class="network-note"><span id="notice" role="status"></span><button type="button" id="retry-chat">重新连接</button></div>
+  <div class="chat-stage">
+    <section id="welcome" class="reveal">
+      <div class="welcome-design">
+        <canvas data-personal aria-hidden="true"></canvas>
+        <button class="emblem" type="button" data-replay aria-label="重播启动动画" title="重播启动动画">
+          <img src="/mark.svg" data-landing alt="" width="96" height="96">
+        </button>
+      </div>
+      <h2>今天想做点什么？</h2>
+    </section>
+    <section id="messages" aria-label="本程序聊天记录" aria-live="polite"></section>
+    <div class="compose-area reveal later">
+      <button type="button" class="icon-btn" id="jump-latest" aria-label="回到最新消息" hidden><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11l7 7 7-7M12 4v14"/></svg></button>
+      <form id="composer">
+        <div id="attachments" class="attachments"></div>
+        <textarea id="message" placeholder="输入消息，或拖入文件…" aria-label="消息内容" rows="1"></textarea>
+        <div class="compose-toolbar">
+          <div class="compose-options">
+            <button type="button" id="add-file" title="添加文件，单个不超过 50 MB" aria-label="添加文件"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg></button>
+            <input id="file-input" type="file" multiple hidden>
+            <select id="model" aria-label="模型" title="模型"></select>
+            <select id="effort" aria-label="推理强度" title="推理强度"></select>
+          </div>
+          <button type="submit" id="send" aria-label="发送" title="发送" disabled>
+            <svg viewBox="0 0 24 24" class="line-icon" aria-hidden="true"><path d="M12 20V4M5 11l7-7 7 7"/></svg>
+          </button>
+        </div>
+      </form>
+      <div class="starters" aria-label="写作起点">
+        <button type="button" data-prompt="请帮我把下面的材料整理成一份简明摘要，列出结论和待办事项。"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l5 5v11q0 2-2 2H6q-2 0-2-2V5q0-2 2-2Zm7 0v6h6M8 13h7m-7 4h5"/></svg>整理资料</button>
+        <button type="button" data-prompt="我想完成下面的目标，请帮我拆成可执行的步骤，并标出先后顺序。"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6h11M10 12h11M10 18h11M3 6l1.7 1.7L7 4.5M3 12l1.7 1.7L7 10.5M3 18l1.7 1.7L7 16.5"/></svg>制定计划</button>
+        <button type="button" data-prompt="请帮我阅读下面的代码，解释它的工作原理，并指出容易出错的地方。"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 6-5 6 5 6m10-12 5 6-5 6m-3-15-4 18"/></svg>读懂代码</button>
+        <button type="button" data-prompt="围绕下面的主题，帮我想出三个方向不同的创意，各举一个具体例子。"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21h6M9 17c0-2-4-3-4-8a7 7 0 0 1 14 0c0 5-4 6-4 8zM12 17v-5m-2-2 2 2 2-2"/></svg>寻找灵感</button>
+      </div>
+      <div class="compose-footer">
+        <label><input id="notify" type="checkbox" checked> 邮件通知</label>
+        <input id="email" type="email" list="email-options" aria-label="通知邮箱" placeholder="填写或修改通知邮箱" title="邮箱和开关同步到各端，取消勾选会停止尚未发出的通知">
+        <span id="email-save-status" role="status" class="meta" aria-live="polite"></span>
+        <datalist id="email-options"></datalist>
+        <span class="privacy"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 14v3"/></svg>仅供本人使用</span>
+        <span class="keyboard-hint">Enter 发送　Shift + Enter 换行</span>
+      </div>
+    </div>
   </div>
 </main>
-<dialog id="connection-dialog"><h2>设置</h2><fieldset class="history-settings"><legend>对话列表</legend><label><input id="show-used" type="checkbox"> 仅显示本程序有记录的对话</label><label><input id="show-archived" type="checkbox"> 显示归档对话</label></fieldset><div id="connection-details"></div><details><summary>连接说明</summary><ol><li>打开本机 Codex，保持账户登录。</li><li>将本程序的独立 MCP 端点通过 Secure MCP Tunnel 连接到你的 Dot。</li><li>在Dot中订阅“工作台请求”事件，让它读取并转交新请求。</li></ol><p>Dot 尚未连接时，消息会保存在本机等待接收。程序不会把排队状态显示成已送达。</p><p>本机记录位于 <code>data/</code>。邮件使用自行配置的 SMTP 账户；邮件状态“服务器已接收”不等于已进入收件箱。</p><form id="tunnel-form"><label>独立隧道运行密钥<input id="tunnel-key" type="password" autocomplete="off" placeholder="只在首次连接时填写" aria-label="独立隧道运行密钥"></label><p>密钥由 Windows 加密，保存在当前用户目录；重新打开程序会自动恢复连接。</p><button type="submit" class="primary">保存并连接隧道</button><p id="tunnel-result" role="status"></p></form></details><div class="dialog-actions"><button id="close-connection" class="primary">完成</button></div></dialog>
+<dialog id="connection-dialog" aria-labelledby="settings-title"><h2 id="settings-title">连接设置</h2><fieldset class="history-settings"><legend>对话列表</legend><label><input id="show-used" type="checkbox"> 仅显示本程序有记录的对话</label><label><input id="show-archived" type="checkbox"> 显示归档对话</label></fieldset><div id="connection-details"></div><details><summary>连接说明</summary><ol><li>打开本机 Codex，保持账户登录。</li><li>将本程序的独立 MCP 端点通过 Secure MCP Tunnel 连接到你的 Dot。</li><li>在Dot中订阅“工作台请求”事件，让它读取并转交新请求。</li></ol><p>Dot 尚未连接时，消息会保存在本机等待接收。程序不会把排队状态显示成已送达。</p><p>本机记录位于 <code>data/</code>。邮件通过自行配置的 SMTP 账户发送，送达服务器后仍可能进入垃圾邮件。</p><form id="tunnel-form"><label>独立隧道运行密钥<input id="tunnel-key" type="password" autocomplete="off" placeholder="只在首次连接时填写" aria-label="独立隧道运行密钥"></label><p>密钥由 Windows 加密，保存在当前用户目录；重新打开程序会自动恢复连接。</p><button type="submit" class="primary">保存并连接隧道</button><p id="tunnel-result" role="status"></p></form></details><div class="dialog-actions"><button id="close-connection" class="primary">完成</button></div></dialog>
 <dialog id="tasks" aria-labelledby="tasks-title">
   <div class="tasks-heading"><h2 id="tasks-title">任务记录</h2><form method="dialog"><button aria-label="关闭任务记录" class="tasks-close">×</button></form></div>
   <div class="tasks-summary">

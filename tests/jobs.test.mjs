@@ -165,3 +165,35 @@ test('重启后只恢复尚未派发的任务，锁阻止并行实例更改运�
     await restarted.idle();
   } finally { await restarted.close(); }
 });
+
+test('文件名与状态筛选跨页运行，匹配字面量，保留用户隔离和删除规则', async t => {
+  const {jobs,alice,bob,calls,submit} = fixture(t);
+  alice.daily_limit=100;
+  for(let i=0;i<23;i++) {
+    submit(alice,{name:'一月_Report%'+i+'.CSV'});
+    calls.at(-1).resolve(result);
+    await jobs.idle();
+  }
+  const pending = submit(alice,{name:'一月_处理中.csv'});
+  const all = jobs.list(alice,'',{query:' 一月_RePoRt% ',filter:'completed'});
+  assert.equal(all.rows.length,20);
+  assert.equal(all.more,true);
+  assert.equal(all.rows[0].name,'一月_Report%22.CSV');
+  const cursor=all.rows.at(-1).id;
+  const next=jobs.list(alice,cursor,{query:'report%',filter:'completed'});
+  assert.equal(next.more,false);
+  assert.deepEqual(next.rows.map(row=>row.name),['一月_Report%2.CSV','一月_Report%1.CSV','一月_Report%0.CSV']);
+  assert.deepEqual(jobs.list(alice,'',{filter:'active'}).rows.map(row=>row.id),[pending.id]);
+  assert.equal(jobs.list(alice,'',{query:'%'}).rows.some(row=>row.id===pending.id),false);
+  assert.equal(jobs.list(alice,'',{query:'一月_%'}).rows.length,0);
+  assert.equal(jobs.list(bob,'',{query:'一月'}).rows.length,0);
+  assert.throws(()=>jobs.list(bob,cursor,{filter:'completed'}),{status:404});
+  for(const opts of [{query:'x'.repeat(201)},{filter:'unknown'},{filter:'constructor'},{query:[]}]) {
+    assert.throws(()=>jobs.list(alice,'',opts),{status:400});
+  }
+  jobs.remove(alice.id,next.rows[0].id);
+  assert.equal(jobs.list(alice,cursor,{query:'report%'}).rows.length,2);
+  jobs.cancel(alice.id,pending.id);
+  await jobs.idle();
+  assert.deepEqual(jobs.list(alice,'',{filter:'stopped'}).rows.map(row=>row.id),[pending.id]);
+});

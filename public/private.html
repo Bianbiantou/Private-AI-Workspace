@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#125846">
+  <meta name="theme-color" content="#f7f7fa">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="PAW">
@@ -11,18 +11,26 @@
   <link rel="apple-touch-icon" href="/touch-icon.png" sizes="180x180">
   <title>文件任务 · Private AI Workspace</title>
   <link rel="icon" href="/mark.svg">
+  <script src="/appearance.js"></script>
+  <link rel="stylesheet" href="/design.css">
+  <link rel="modulepreload" href="/fold.js">
+  <script type="module" src="/identity.js"></script>
   <link rel="stylesheet" href="/accounts.css">
 </head>
 <body>
   <header class="bar">
     <div class="bar-inner">
-      <span class="brand"><img src="/mark.svg" alt="" width="36" height="36">Private AI Workspace</span>
+      <button class="brand" type="button" data-replay aria-label="PAW · Private AI Workspace"><img data-landing src="/mark.svg" width="34" height="34" alt=""><span>PAW</span><small>Private AI<br>Workspace</small></button>
       <nav aria-label="工作台">
-        <button data-view="files" aria-current="page">文件任务</button>
-        <button data-view="admin" id="admin-tab" hidden>成员管理</button>
-        <button data-view="security">账号安全</button>
+        <button data-view="files" aria-current="page"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18"/></svg>文件任务</button>
+        <button data-view="admin" id="admin-tab" hidden><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19c0-3.4 3-5.2 6.5-5.2s6.5 1.8 6.5 5.2M16 5a3 3 0 1 1 0 6m2 3c2.2.7 3.4 2.2 3.4 4.3"/></svg>成员管理</button>
+        <button data-view="security"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c2 2 5 3 8 3v6c0 4.4-3.7 7.4-8 9-4.3-1.6-8-4.6-8-9V6c3 0 6-1 8-3Z"/><path d="m9 12 2 2 4-4"/></svg>账号安全</button>
       </nav>
-      <div class="identity"><span id="avatar" class="avatar"></span><strong id="account-name"></strong><button id="logout" class="link">退出登录</button></div>
+      <div class="identity">
+        <button type="button" class="icon-btn" data-appearance aria-label="外观设置" title="外观设置" aria-haspopup="dialog"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20Z"/><path d="M12 4.8a7.2 7.2 0 0 0 0 14.4Z" stroke="none" fill="currentColor"/></svg></button>
+        <span class="user-info"><span id="avatar" class="avatar"></span><strong id="account-name"></strong></span>
+        <button id="logout" class="icon-btn" title="退出登录" aria-label="退出登录"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h7M10 12h11m-4-4 4 4-4 4"/></svg></button>
+      </div>
     </div>
   </header>
   <main class="desk">
@@ -30,15 +38,22 @@
       <span>暂时无法连接，任务状态可能已变化。检查网络和私网连接后再试。</span>
       <button type="button" class="link" id="reconnect">重新连接</button>
     </div>
-    <div id="loading" role="status">正在读取工作台…</div>
+    <div id="loading" role="status"><img src="/mark.svg" alt="" width="26" height="26">正在读取工作台…</div>
     <section id="files" hidden>
-      <div class="page-title">
-        <div><h1>文件任务</h1><p class="subtle">文件在服务器的独立容器内离线处理，不消耗 AI 额度。</p></div>
-        <span id="health" class="badge muted" role="status">正在检查容器</span>
+      <div class="summary-band reveal">
+        <canvas data-band aria-hidden="true"></canvas>
+        <div class="summary-title">
+          <div><h1>文件任务</h1><span id="health" class="badge muted" role="status">正在检查容器</span></div>
+          <p>容器离线处理，不消耗 AI 额度。</p>
+        </div>
+        <div class="meters">
+          <div><div class="between"><span>今日任务</span><strong id="quota-label">—</strong></div><progress id="quota-value" aria-label="今日任务使用量"></progress></div>
+          <div><div class="between"><span>文件空间</span><strong id="space-label">—</strong></div><progress id="space-value" aria-label="文件空间使用量"></progress></div>
+        </div>
       </div>
       <div class="desk-grid">
-        <section class="panel new-job">
-          <div class="between"><h2>新建任务</h2><button type="button" id="sample" class="link">使用示例表格</button></div>
+        <section class="panel new-job reveal">
+          <div class="between"><h2>新建任务</h2><button type="button" id="sample" class="link"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 10h18m-13 0v10m5-10v10M3 15h18"/></svg>使用示例表格</button></div>
           <form id="job-form">
             <fieldset class="tool-grid">
               <legend class="visually-hidden">选择工具</legend>
@@ -66,11 +81,26 @@
             <p class="tool-help" id="tool-help"></p>
             <input type="file" id="pick" hidden>
             <button type="button" class="drop" id="drop">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4M12 16V3m-5 5 5-5 5 5"/></svg>
+              <svg class="paper-stack" viewBox="0 0 100 70" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="paper" x1="0" y1="0" x2="0.8" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#e6e5ff"/></linearGradient>
+                  <linearGradient id="indigo"><stop stop-color="#aba5ff"/><stop offset="1" stop-color="#7268df"/></linearGradient>
+                </defs>
+                <g class="back">
+                  <rect x="22" y="15" width="37" height="46" rx="6" transform="rotate(-20 40 38)" fill="url(#indigo)"/>
+                  <rect x="42" y="13" width="38" height="46" rx="6" transform="rotate(17 60 36)" fill="#aeceff" stroke="#97b7ef"/>
+                </g>
+                <g class="front">
+                  <path d="M30 13Q30 6 37 6h21l13 13v34q0 7-7 7H37q-7 0-7-7Z" fill="url(#paper)" stroke="#aea8e8"/>
+                  <path d="M58 6v8q0 5 5 5h8" stroke="#aea8e8" fill="#d8d7fb"/>
+                  <path d="M50 45V26m-7.5 7.5L50 26l7.5 7.5" stroke="#7164db" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+                </g>
+              </svg>
               <span id="pick-caption">选择文件或拖到这里</span>
               <small id="pick-hint"></small>
             </button>
             <div class="file-choice" id="choice" hidden>
+              <span class="glyph violet"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l5 5v11q0 2-2 2H6q-2 0-2-2V5q0-2 2-2Zm7 0v6h6M8 13h7m-7 4h5"/></svg></span>
               <div><strong id="filename"></strong><small id="filesize"></small></div>
               <button type="button" id="remove-choice" class="link">移除</button>
             </div>
@@ -81,26 +111,55 @@
             <button class="primary wide" id="run" disabled>开始处理</button>
             <p id="job-error" role="alert" class="error"></p>
           </form>
-          <div class="meters">
-            <div><div class="between"><span>今日任务</span><strong id="quota-label">—</strong></div><progress id="quota-value" aria-label="今日任务使用量"></progress></div>
-            <div><div class="between"><span>文件空间</span><strong id="space-label">—</strong></div><progress id="space-value" aria-label="文件空间使用量"></progress></div>
-          </div>
         </section>
-        <section class="panel history">
-          <div class="between"><h2>我的任务</h2><button id="refresh" class="outline compact">刷新</button></div>
-          <p class="subtle" id="queue-info"></p>
-          <div id="empty" class="empty" hidden>
-            <svg viewBox="0 0 112 88" aria-hidden="true" fill="none">
-              <path d="M15 20q0-5 5-5h31l8 10h32q6 0 6 6v40H15Z" fill="#c8dfd5"/>
-              <path d="M32 6h47v50H32Z" fill="white" stroke="#8cae9f" transform="rotate(8 56 35)"/>
-              <path d="M43 19l25 4m-26 5 19 3" stroke="#87ab9a" stroke-width="3" stroke-linecap="round"/>
-              <path d="m14 70-5-28q-1-5 5-5h84q6 0 5 5l-5 28q-1 6-7 6H21q-6 0-7-6Z" fill="#e1eee8" stroke="#8cae9f"/>
-              <path d="M48 54h16" stroke="#8cae9f" stroke-width="4" stroke-linecap="round"/>
-            </svg>
-            <strong>还没有任务</strong><p>提交文件后，可在这里查看进度和下载结果。</p>
+        <section class="panel history reveal later" aria-labelledby="history-title">
+          <div class="between"><h2 id="history-title">我的任务</h2>
+            <button id="refresh" class="link" aria-label="刷新任务"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1.7 7m2-12v5h-5"/></svg>刷新</button>
           </div>
+          <div class="task-tools" role="search" aria-label="搜索任务">
+            <label class="find-job"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.75"/><path d="m16 16 5 5"/></svg>
+              <input id="job-search" type="search" title="搜索文件名 · Ctrl K" aria-keyshortcuts="Control+k Meta+k" aria-label="搜索文件名" placeholder="搜索文件名" maxlength="200" autocomplete="off" spellcheck="false">
+            </label>
+            <label class="filter-jobs">
+              <select id="job-filter" aria-label="任务状态">
+                <option value="all">全部状态</option><option value="active">排队和处理中</option>
+                <option value="completed">已完成</option><option value="stopped">失败或停止</option>
+              </select>
+            </label>
+          </div>
+          <div id="empty" class="empty" hidden>
+            <svg viewBox="0 0 210 150" fill="none" aria-hidden="true" class="empty-art">
+              <defs>
+                <linearGradient id="violet-folder" x2="0.7" y2="1"><stop stop-color="#a59aff"/><stop offset=".9" stop-color="#6353c4"/></linearGradient>
+                <linearGradient id="frost" x2="0.5" y2="1"><stop stop-color="#e4e5ff"/><stop offset=".25" stop-color="#c3c1ff"/><stop offset="1" stop-color="#9792ea"/></linearGradient>
+                <linearGradient id="leaf-sheet" x2="0.3" y2="1"><stop stop-color="white"/><stop offset=".65" stop-color="#f5f3ff"/><stop offset="1" stop-color="#cecffb"/></linearGradient>
+              </defs>
+              <g stroke="currentColor" opacity=".38">
+                <ellipse cx="105" cy="81" rx="93" ry="44" stroke-dasharray="2 5" transform="rotate(-20 105 81)"/>
+                <ellipse cx="105" cy="81" rx="104" ry="52" transform="rotate(-20 105 81)" opacity=".52"/>
+              </g>
+              <path d="m37 36 3-8 3 8 8 3-8 3-3 8-3-8-8-3Z" fill="#ada2ff"/>
+              <path d="m170 101 2-6 2 6 5 2-5 2-2 6-2-6-5-2Z" fill="#8181da"/>
+              <g transform="rotate(-7 105 81)">
+                <path d="M51 58q0-8 8-8h28l10 11h48q8 0 8 8v48H51Z" fill="url(#violet-folder)"/>
+                <g transform="rotate(16 110 78)">
+                  <rect x="77" y="31" width="65" height="72" rx="7" fill="url(#leaf-sheet)" stroke="#cdcdf6"/>
+                  <path d="M87 45h23m-23 8h44m-44 8h35" stroke="#b7b5e4" stroke-width="3.3" stroke-linecap="round"/>
+                </g>
+                <path d="M50 117 41 81q-2-8 6-8h101q6 0 8 6l9 35q2 8-6 8H58q-6 0-8-5Z" fill="url(#frost)" stroke="#b0a8ff"/>
+                <path d="M47 74h101q6 0 7 5" stroke="#f7f5ff" stroke-width="1.7"/>
+                <rect x="87" y="92" width="31" height="7" rx="3.5" fill="#7772cd"/>
+                <path d="M92 94h21" stroke="#5b55ae" stroke-width="2" stroke-linecap="round"/>
+              </g>
+            </svg>
+            <strong id="empty-title">还没有任务</strong>
+            <p id="empty-note">选择一个工具并提交文件，在这里查看进度和结果。</p>
+            <button type="button" class="outline compact" id="clear-search" hidden>清除筛选</button>
+          </div>
+          <div id="result-note" role="status" class="visually-hidden"></div>
           <div id="job-list"></div>
           <div id="pagination" class="between" hidden><button id="newer" class="outline compact">上一页</button><span id="page"></span><button id="older" class="outline compact">下一页</button></div>
+          <p class="subtle" id="queue-info"></p>
         </section>
       </div>
     </section>
@@ -150,7 +209,7 @@
     <p class="error" id="page-error" role="alert"></p>
   </main>
   <dialog id="modal" aria-labelledby="modal-title">
-    <div class="between"><h2 id="modal-title"></h2><button class="close" id="close" aria-label="关闭">×</button></div>
+    <div class="between"><h2 id="modal-title"></h2><button class="close icon-btn" id="close" aria-label="关闭">×</button></div>
     <div id="modal-body"></div>
     <p id="modal-error" role="alert" class="error"></p>
   </dialog>

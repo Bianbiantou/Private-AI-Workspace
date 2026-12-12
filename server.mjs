@@ -135,8 +135,9 @@ app.on('request',async(req,res)=>{
       if(/^\/fonts\/[A-Za-z0-9_-]+\.(?:woff2?|ttf)$/.test(url.pathname)){
         const font=path.join(root,'public',url.pathname);if(fs.existsSync(font)){res.writeHead(200,{'Content-Type':url.pathname.endsWith('woff2')?'font/woff2':url.pathname.endsWith('woff')?'font/woff':'font/ttf'});res.end(fs.readFileSync(font));return;}
       }
-      const file={'/':'index.html','/app.js':'app.js','/tasks.js':'tasks.js','/questions.js':'questions.js','/rich.js':'rich.js','/rich.css':'rich.css','/style.css':'style.css'}[url.pathname];
-      if(file){res.writeHead(200,{'Content-Type':file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.js')?'text/javascript; charset=utf-8':'text/css; charset=utf-8'});res.end(fs.readFileSync(path.join(root,'public',file)));return;}
+      const file={'/':'index.html','/app.js':'app.js','/tasks.js':'tasks.js','/questions.js':'questions.js','/drafts.js':'drafts.js','/rich.js':'rich.js','/rich.css':'rich.css','/style.css':'style.css',
+        '/design.css':'design.css','/appearance.js':'appearance.js','/identity.js':'identity.js','/fold.js':'fold.js','/mark.svg':'mark.svg'}[url.pathname];
+      if(file){res.writeHead(200,{'Content-Type':file.endsWith('.svg')?'image/svg+xml':file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.js')?'text/javascript; charset=utf-8':'text/css; charset=utf-8'});res.end(fs.readFileSync(path.join(root,'public',file)));return;}
     }
     json(res,404,{error:'页面或接口不存在。'});
   }catch(e){if(!res.headersSent)json(res,400,{error:e.message});else res.destroy();}

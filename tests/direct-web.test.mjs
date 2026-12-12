@@ -16,6 +16,9 @@ test('独立网页服务只推送变更信号，任务结果与用量可读，�
   for (const file of readdirSync(project).filter(f => f.endsWith('.mjs'))) {
     copyFileSync(join(project, file), join(cwd, file));
   }
+  const assets = ['index.html','appearance.js','fold.js','identity.js','design.css','style.css','app.js','drafts.js','mark.svg'];
+  mkdirSync(join(cwd,'public'));
+  for(const name of assets)copyFileSync(join(project,'public',name),join(cwd,'public',name));
   const probe = createServer().listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const {port} = probe.address();
@@ -41,6 +44,13 @@ test('独立网页服务只推送变更信号，任务结果与用量可读，�
   const banner = await Promise.race([once(child.stdout, 'data', {signal}), exited]);
   assert.match(String(banner[0]), /Private AI Workspace/);
   const get = async path => (await fetch(base + path, {signal})).json();
+  for(const name of assets) {
+    const res=await fetch(new URL(name==='index.html'?'/':'/'+name,base),{signal});
+    assert.equal(res.status,200,name);
+    assert.equal(res.headers.get('cache-control'),'no-store');
+    if(name==='mark.svg')assert.match(res.headers.get('content-type'),/^image\/svg\+xml/);
+    assert.ok((await res.text()).length>0);
+  }
   let state = await get('state');
   while (!state.connection.ok && state.connection.error === '正在连接客户端') {
     await delay(50, null, {signal});
