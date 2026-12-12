@@ -22,20 +22,20 @@ origin=$(tailscale status --json | node --input-type=module -e '
   }
   console.log(validateOrigin("https://" + name));
 ')
-socket="$XDG_RUNTIME_DIR/paw-private/serve.sock"
+target=http://127.0.0.1:14312
 directory="$HOME/.config/private-ai-workspace"
 config="$directory/tailnet.env"
 mode() {
   tailscale serve status --json | node --input-type=module -e '
     import {readFileSync} from "node:fs";
     const cfg = JSON.parse(readFileSync(0,"utf8")) || {};
-    const [origin,socket] = process.argv.slice(1);
+    const [origin,target] = process.argv.slice(1);
     const host = new URL(origin).host + ":443";
     if (!Object.keys(cfg).length) console.log("empty");
-    else if (cfg.TCP?.["443"]?.HTTPS && cfg.Web?.[host]?.Handlers?.["/"]?.Proxy === "unix:" + socket &&
+    else if (cfg.TCP?.["443"]?.HTTPS && cfg.Web?.[host]?.Handlers?.["/"]?.Proxy === target &&
       !Object.values(cfg.AllowFunnel || {}).some(Boolean)) console.log("ours");
     else { console.error("已有其他 Tailscale 转发配置，请先核对，未修改。"); process.exit(1); }
-  ' "$origin" "$socket"
+  ' "$origin" "$target"
 }
 before=$(mode)
 [[ "$before" == "empty" || "$before" == "ours" ]]
@@ -69,20 +69,29 @@ if [[ -e "$config" ]]; then
 else
   (set -o noclobber; printf 'PAW_TAILNET_ORIGIN=%s\n' "$origin" > "$config")
 fi
-if [[ ! -S "$socket" ]]; then
+own_listener() {
+  local pid
+  pid=$(systemctl --user show paw-private -p MainPID --value)
+  [[ $pid != 0 ]] && ss -H -ltnp '( sport = :14312 )' | grep -F '127.0.0.1:14312' | grep -Fq "pid=$pid,"
+}
+if ! own_listener; then
+  if [[ -n $(ss -H -ltn '( sport = :14312 )') ]]; then
+    echo '14312 端口已被其他服务使用，停止配置。' >&2
+    exit 1
+  fi
   systemctl --user daemon-reload
   systemctl --user restart paw-private
   for i in {1..20}; do
-    [[ -S "$socket" ]] && break
+    own_listener && break
     sleep 1
   done
 fi
-[[ -S "$socket" && ! -L "$socket" && -O "$socket" ]]
-# Without a private-network identity the dedicated socket must refuse all pages.
-[[ $(curl --max-time 3 --noproxy '*' --unix-socket "$socket" -sS -o /dev/null -w '%{http_code}' http://localhost/) == 403 ]]
+own_listener
+# Without a private-network identity the dedicated listener must refuse all pages.
+[[ $(curl --max-time 3 --noproxy '*' -sS -o /dev/null -w '%{http_code}' "$target/") == 403 ]]
 if [[ "$before" == empty ]]; then
   [[ $(mode) == empty ]]
-  tailscale serve --bg --https=443 "unix:$socket"
+  tailscale serve --bg --https=443 "$target"
 fi
 [[ $(mode) == ours ]]
 printf '账号版私网入口 %s/\n' "$origin"

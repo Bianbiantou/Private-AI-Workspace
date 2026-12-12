@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {once} from 'node:events';
-import {randomBytes,randomUUID} from 'node:crypto';
+import {randomBytes} from 'node:crypto';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {request} from 'node:http';
 import {join} from 'node:path';
@@ -12,7 +12,7 @@ import {createPrivateServer} from '../private-server.mjs';
 
 const domain = 'workspace.example.ts.net';
 const origin = 'https://' + domain;
-const serve = {host:'localhost','x-forwarded-host':domain,'x-forwarded-proto':'https','tailscale-user-login':'owner@example.test'};
+const serve = {host:domain,'x-forwarded-host':domain,'x-forwarded-proto':'https','tailscale-user-login':'owner@example.test'};
 
 test('私网仅接受配置的一台 Tailscale 设备的 HTTPS 来源，禁止通配符、凭据和路径', () => {
   assert.equal(validateOrigin(origin),origin);
@@ -21,22 +21,21 @@ test('私网仅接受配置的一台 Tailscale 设备的 HTTPS 来源，禁止�
     'https://-workspace.example.ts.net','https://work_space.example.ts.net',origin+'?q=1']) {
     assert.throws(() => validateOrigin(bad));
   }
-  assert.throws(() => checkServe({socket:{remoteAddress:'127.0.0.1'},headers:serve},origin),{status:403});
+  assert.throws(() => checkServe({socket:{remoteAddress:'192.0.2.1',localAddress:'127.0.0.1'},headers:serve},origin),{status:403});
 });
 
-test('私网专用套接字限制转发来源，禁止公网与首次初始化，仍要求密码、动态码及 CSRF', async t => {
+test('私网专用回环端口限制转发来源，禁止公网与首次初始化，仍要求密码、动态码及 CSRF', async t => {
   const data = mkdtempSync(join(tmpdir(),'paw-serve-'));
-  const socketPath = process.platform === 'win32' ? '\\\\.\\pipe\\paw-test-' + randomUUID() : join(data,'serve.sock');
   let time = Date.UTC(2026,0,1);
   const app = createPrivateServer({data,tailnetOrigin:origin,now:()=>time,runner:{status:{ready:false}}});
   t.after(async () => { await app.close(); rmSync(data,{recursive:true,force:true}); });
   app.app.listen(0,'127.0.0.1');
-  app.tailnet.listen(socketPath);
+  app.tailnet.listen(0,'127.0.0.1');
   await Promise.all([once(app.app,'listening'),once(app.tailnet,'listening')]);
   const local = 'http://127.0.0.1:' + app.app.address().port;
   const send = (path='/',headers={},body) => new Promise((resolve,reject) => {
     const bytes = body && Buffer.from(JSON.stringify(body));
-    const req = request({socketPath,path,agent:false,method:body ? 'POST':'GET',headers:{
+    const req = request({host:'127.0.0.1',port:app.tailnet.address().port,path,agent:false,method:body ? 'POST':'GET',headers:{
       ...serve,...(body && {'content-type':'application/json','content-length':bytes.length,'x-paw-auth':'1',origin}),...headers
     }},res => {
       const chunks = [];
@@ -53,7 +52,7 @@ test('私网专用套接字限制转发来源，禁止公网与首次初始化�
   const start = await app.accounts.enroll({invite:app.accounts.setup().code,username:'owner',password});
   const code = () => URI.parse(start.uri).generate({timestamp:time});
   const session = app.accounts.confirm({ticket:start.ticket,code:code()});
-  for (const headers of [{host:domain},{'x-forwarded-host':'other.example.ts.net'},{'x-forwarded-proto':'http'},
+  for (const headers of [{host:'localhost'},{'x-forwarded-host':'other.example.ts.net'},{'x-forwarded-proto':'http'},
     {'tailscale-user-login':''},{'tailscale-funnel-request':'?1'},{origin:'https://example.test'}]) {
     assert.equal((await send('/api/setup',headers)).status,403);
   }

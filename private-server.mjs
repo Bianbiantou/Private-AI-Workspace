@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {Accounts, check, RequestError, same, sessionLifetime} from './identity.mjs';
 import {Jobs, validId} from './jobs.mjs';
 import {DockerRunner, maxInput} from './sandbox.mjs';
-import {checkServe, socketPath, validateOrigin} from './tailnet.mjs';
+import {checkServe, validateOrigin} from './tailnet.mjs';
 
 const root = import.meta.dirname;
 const files = new Map([
@@ -277,7 +277,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const port = Number(process.env.PAW_PORT || 4311);
   check(Number.isInteger(port) && port > 0 && port <= 65535, '网页端口无效。');
   const workspace = createPrivateServer({tailnetOrigin:process.env.PAW_TAILNET_ORIGIN});
-  if (workspace.tailnet) workspace.tailnet.listen(socketPath());
+  if (workspace.tailnet) workspace.tailnet.listen(14312,'127.0.0.1');
   workspace.app.listen(port,'127.0.0.1',async () => {
     console.log('Private AI Workspace http://127.0.0.1:' + port);
     console.log((await workspace.probe()).message);

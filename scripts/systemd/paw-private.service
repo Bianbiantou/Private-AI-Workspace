@@ -9,8 +9,6 @@ WorkingDirectory=%h/projects/private-ai-workspace
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=PAW_PORT=14311
 EnvironmentFile=-%h/.config/private-ai-workspace/tailnet.env
-RuntimeDirectory=paw-private
-RuntimeDirectoryMode=0700
 ExecStart=%h/.local/bin/node private-server.mjs
 UMask=0077
 NoNewPrivileges=yes
