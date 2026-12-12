@@ -17,3 +17,7 @@ uploads/
 nodes.yaml
 nodes.yml
 *.sock
+*.key
+*.pem
+service.env
+public/qr.js
