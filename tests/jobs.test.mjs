@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {Jobs} from '../jobs.mjs';
-import {maxInput} from '../sandbox.mjs';
+import {maxInput, IsolationError} from '../sandbox.mjs';
 
 const result = {name:'summary.csv', bytes:Buffer.from('private result'), summary:'完成', text:'private preview'};
 function fixture(t) {
@@ -106,6 +106,43 @@ test('没有隔离环境或文件输入无效时拒绝入队，不扣额度', t 
   runner.status.ready = false;
   assert.throws(() => submit(), {status:503});
   assert.equal(jobs.quota(alice).today,0);
+});
+
+test('空队列检查刚结束时入队也会立即处理，无需等待下一次定时检查', async t => {
+  const {alice,jobs,calls,submit} = fixture(t);
+  jobs.wake();
+  const task = submit();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length,1);
+  calls[0].resolve(result);
+  await jobs.idle();
+  assert.equal(jobs.detail(alice.id,task.id).status,'completed');
+});
+
+test('未发送输入时隔离检查失败则保留队列，恢复后仅继续原任务且不重复扣费', async t => {
+  const {alice,bob,jobs,runner,calls,submit} = fixture(t);
+  const first = submit(), second = submit(bob);
+  calls[0].reject(new IsolationError('暂停'));
+  await jobs.idle();
+  assert.equal(runner.status.ready,false);
+  assert.equal(jobs.detail(alice.id,first.id).status,'queued');
+  assert.equal(jobs.detail(alice.id,first.id).started,null);
+  assert.equal(jobs.detail(bob.id,second.id).status,'queued');
+  assert.throws(() => submit(), {status:503});
+  jobs.wake();
+  assert.equal(calls.length,1);
+  runner.status = {ready:true};
+  jobs.wake();
+  assert.equal(jobs.detail(alice.id,first.id).status,'running');
+  assert.equal(jobs.detail(alice.id,first.id).summary,null);
+  calls[1].resolve(result);
+  await new Promise(resolve => setImmediate(resolve));
+  calls[2].resolve(result);
+  await jobs.idle();
+  assert.equal(jobs.detail(alice.id,first.id).status,'completed');
+  assert.equal(jobs.detail(bob.id,second.id).status,'completed');
+  assert.equal(jobs.quota(alice).today,1);
+  assert.equal(jobs.quota(bob).today,1);
 });
 
 test('重启后只恢复尚未派发的任务，锁阻止并行实例更改运行状态', async t => {

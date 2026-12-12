@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import resource
 import signal
 import socket
 import sys
@@ -219,20 +220,27 @@ def extract(data, ext):
             'files': [output('content.txt', text.encode('utf-8'))]}
 
 
-def probe():
-    import defusedxml
-    import openpyxl
-    import pypdf
+def isolation():
     status = dict(line.split(':', 1) for line in Path('/proc/self/status').read_text().splitlines() if ':' in line)
-    return {'uid': os.getuid(), 'net': [name for _, name in socket.if_nameindex()],
+    mounts = [row.split() for row in Path('/proc/self/mounts').read_text().splitlines()]
+    tmp = next((row for row in mounts if row[1] == '/tmp' and row[2] == 'tmpfs'), None)
+    flags = set(tmp[3].split(',')) if tmp else set()
+    size = os.statvfs('/tmp')
+    return {'uid': os.getuid(), 'gid': os.getgid(), 'groups': os.getgroups(),
+            'net': [name for _, name in socket.if_nameindex()],
             'caps': int(status['CapEff'], 16), 'seccomp': int(status['Seccomp']), 'noNewPrivileges': int(status['NoNewPrivs']),
             'rootReadonly': bool(os.statvfs('/').f_flag & os.ST_RDONLY),
-            'limits': [Path('/sys/fs/cgroup', name).read_text().strip() for name in ('cpu.max', 'memory.max', 'pids.max')]}
+            'temporary': {'noexec', 'nosuid', 'nodev', 'rw'} <= flags and size.f_frsize * size.f_blocks <= 96 * 1024 * 1024,
+            'nofile': resource.getrlimit(resource.RLIMIT_NOFILE),
+            'limits': [Path('/sys/fs/cgroup', name).read_text().strip()
+                       for name in ('cpu.max', 'memory.max', 'memory.swap.max', 'pids.max')]}
 
 
 def main():
     signal.alarm(55)
     logging.disable(logging.CRITICAL)
+    # The host sends neither the task nor its file before it accepts these measurements.
+    print(json.dumps(isolation()), flush=True)
     stream = sys.stdin.buffer
     request = json.loads(stream.readline(4096))
     for index, length in enumerate(request['wheels']):
@@ -241,7 +249,10 @@ def main():
         sys.path.insert(0, str(wheel))
     kind, ext = request['kind'], request['ext']
     if kind == 'probe':
-        return probe()
+        import defusedxml
+        import openpyxl
+        import pypdf
+        return {'loaded': True}
     data = stream.read(16 * 1024 * 1024 + 1)
     require(0 < len(data) <= 16 * 1024 * 1024, '请上传 1 字节至 16 MB 的文件。')
     if kind == 'checksum':

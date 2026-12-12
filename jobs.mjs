@@ -2,7 +2,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {join} from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
 import {check} from './identity.mjs';
-import {supported, maxInput, maxOutput, TaskError} from './sandbox.mjs';
+import {supported, maxInput, maxOutput, TaskError, IsolationError} from './sandbox.mjs';
 
 const day = 86400000;
 const storageLimit = 256 * 1024 * 1024;
@@ -13,6 +13,7 @@ export const validId = value => typeof value === 'string' && uuid.test(value);
 
 export class Jobs {
   #worker;
+  #wakePending = false;
   #active;
   #stopping = false;
   constructor(root, {accounts, runner, changed = () => {}, now = Date.now}) {
@@ -161,7 +162,7 @@ export class Jobs {
     if (!user || user.disabled) return this.disable(userId);
     const control = new AbortController();
     this.#active = {id,userId,control};
-    this.db.prepare("UPDATE tasks SET status='running',started=? WHERE id=?").run(this.now(),id);
+    this.db.prepare("UPDATE tasks SET status='running',started=?,summary=NULL WHERE id=?").run(this.now(),id);
     this.changed(userId);
     try {
       const input = this.db.prepare('SELECT content FROM files WHERE user_id=? AND task_id=? AND source=1').get(userId,id);
@@ -175,17 +176,32 @@ export class Jobs {
       });
     } catch (error) {
       if (control.signal.aborted) this.#finish(id,'interrupted','任务已中断。');
+      else if (error instanceof IsolationError) {
+        this.runner.status = {ready:false,message:error.message};
+        this.db.prepare("UPDATE tasks SET status='queued',started=NULL,summary=? WHERE id=?")
+          .run('尚未发送文件，等待管理员检查离线容器。',id);
+      }
       else this.#finish(id,'failed',error instanceof TaskError ? error.message : '文件处理失败，请联系管理员。');
     } finally {
       this.#active = null;
-      this.changed(userId);
+      this.changed(this.runner.status.ready ? userId : null);
     }
   }
   wake() {
-    if (this.#worker || this.#stopping || !this.runner.status.ready) return;
+    if (this.#stopping || !this.runner.status.ready) return;
+    if (this.#worker) {
+      this.#wakePending = true;
+      return;
+    }
     this.#worker = this.#drain().catch(() => {
       this.runner.status = {ready:false, message:'任务队列异常，已暂停执行。'};
-    }).finally(() => { this.#worker = null; });
+    }).finally(() => {
+      this.#worker = null;
+      if (this.#wakePending) {
+        this.#wakePending = false;
+        this.wake();
+      }
+    });
   }
   async #drain() {
     while (!this.#stopping && this.runner.status.ready) {
@@ -194,7 +210,7 @@ export class Jobs {
       await this.#execute(row);
     }
   }
-  async idle() { await this.#worker; }
+  async idle() { while (this.#worker) await this.#worker; }
   async close() {
     this.#stopping = true;
     this.#active?.control.abort();

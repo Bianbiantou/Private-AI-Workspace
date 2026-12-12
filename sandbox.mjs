@@ -29,6 +29,16 @@ const restrictions = [
 const outputs = {summary:['summary.csv'], convert:['converted.xlsx','converted.csv'], extract:['content.txt'], checksum:['checksum.txt']};
 const offline = '离线容器尚未就绪，请联系管理员检查服务。';
 export class TaskError extends Error {}
+// Only raised before the task or its input has been sent. The queue can safely keep that row pending.
+export class IsolationError extends TaskError {}
+
+export function isolated(info) {
+  return info?.uid === 65532 && info.gid === 65532 && Array.isArray(info.groups) &&
+    info.groups.every(group => group === 65532) && Array.isArray(info.net) && info.net.length === 1 &&
+    info.net[0] === 'lo' && info.caps === 0 && info.seccomp === 2 && info.noNewPrivileges === 1 &&
+    info.rootReadonly === true && info.temporary === true && JSON.stringify(info.nofile) === '[96,96]' &&
+    JSON.stringify(info.limits) === '["75000 100000","402653184","0","48"]';
+}
 
 function wheels() {
   return JSON.parse(readFileSync(join(root,'scripts','worker-wheels.json'),'utf8')).map(({name,sha256}) => {
@@ -70,6 +80,7 @@ export class DockerRunner {
   }
   async check() {
     if (this.checking) return this.checking;
+    this.status = {ready:false, message:'正在检查离线容器…'};
     this.checking = this.#probe().then(() => this.status = {ready:true, message:'离线容器已就绪'})
       .catch(error => this.status = {ready:false, message:error instanceof TaskError ? error.message : offline})
       .finally(() => { this.checking = null; });
@@ -84,10 +95,7 @@ export class DockerRunner {
     this.program = readFileSync(join(root,'scripts','file-task.py'),'utf8');
     this.packages = wheels();
     const info = await this.#invoke('probe', '', Buffer.alloc(0));
-    if (info.uid !== 65532 || info.net?.join() !== 'lo' || info.caps !== 0 || info.seccomp !== 2 ||
-        info.noNewPrivileges !== 1 || !info.rootReadonly || info.limits?.join() !== '75000 100000,402653184,48') {
-      throw new TaskError('未通过网络、权限或资源隔离检查，已暂停执行。');
-    }
+    if (!info.loaded) throw new TaskError('离线工具加载失败。');
     return info;
   }
   async run({kind, ext, bytes, signal}) {
@@ -104,20 +112,37 @@ export class DockerRunner {
     const metadata = {kind, ext, wheels:this.packages.map(data => data.length)};
     return new Promise((resolve, reject) => {
       const child = spawn(this.bin, containerArgs(name, this.program), {...this.options, stdio:['pipe','pipe','ignore']});
-      let stopped, total = 0;
+      let stopped, total = 0, accepted = false, handshake = Buffer.alloc(0);
       const chunks = [];
       const stop = reason => {
         if (stopped) return;
-        stopped = new TaskError(reason);
+        stopped = reason instanceof TaskError ? reason : new TaskError(reason);
         child.stdin.destroy();
         child.kill('SIGKILL');
       };
       const abort = () => stop('任务已中断。');
       signal?.addEventListener('abort', abort, {once:true});
-      const timer = setTimeout(() => stop('任务运行超时，已中断。'), 60000);
-      child.once('error', () => stop(offline));
+      const timer = setTimeout(() => stop(accepted ? '任务运行超时，已中断。' : new IsolationError(offline)), 60000);
+      child.once('error', () => stop(accepted ? offline : new IsolationError(offline)));
       child.stdin.on('error', () => {});
       child.stdout.on('data', chunk => {
+        if (stopped) return;
+        if (!accepted) {
+          handshake = Buffer.concat([handshake,chunk]);
+          if (handshake.length > 4096) return stop(new IsolationError(offline));
+          const end = handshake.indexOf(10);
+          if (end < 0) return;
+          let info;
+          try { info = JSON.parse(handshake.subarray(0,end).toString('utf8')); } catch {}
+          if (end !== handshake.length - 1 || !isolated(info)) {
+            return stop(new IsolationError('容器未通过隔离检查，已暂停执行。'));
+          }
+          accepted = true;
+          child.stdin.write(JSON.stringify(metadata) + '\n');
+          for (const wheel of this.packages) child.stdin.write(wheel);
+          child.stdin.end(bytes);
+          return;
+        }
         total += chunk.length;
         if (total > 12 * 1024 * 1024) stop('输出过大，请拆分文件。');
         else chunks.push(chunk);
@@ -125,6 +150,8 @@ export class DockerRunner {
       child.once('close', async code => {
         clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
+        if (!accepted && !stopped) stopped = new IsolationError(offline);
+        if (stopped instanceof IsolationError) this.status = {ready:false,message:stopped.message};
         if (stopped || code !== 0) {
           // Killing the CLI alone would leave an orphan if the container already started.
           await exec(this.bin, ['rm','--force',name], {...this.options,timeout:5000}).catch(() => {});
@@ -133,9 +160,6 @@ export class DockerRunner {
         try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
         catch { reject(new TaskError('容器返回的数据无效。')); }
       });
-      child.stdin.write(JSON.stringify(metadata) + '\n');
-      for (const wheel of this.packages) child.stdin.write(wheel);
-      child.stdin.end(bytes);
     });
   }
 }
