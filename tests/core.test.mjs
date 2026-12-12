@@ -8,6 +8,8 @@ import {ChatService,matchingTurn,marker,models} from '../service.mjs';
 import {Events,EVENT,isPublic,callbackUrl,secretValid} from '../webhook.mjs';
 import {makeMcp} from '../mcp.mjs';
 
+process.env.CODEX_HOME = path.join(import.meta.dirname, 'fixtures');
+
 function fixture(t) {
   const parent=path.resolve(import.meta.dirname,'../runtime/tests');fs.mkdirSync(parent,{recursive:true});const root=fs.mkdtempSync(path.join(parent,'case-'));
   const store=new Store(root);t.after(()=>{store.close();if(path.dirname(root)!==parent)throw new Error('测试目录边界错误');fs.rmSync(root,{recursive:true,force:true});});

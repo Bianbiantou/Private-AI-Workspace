@@ -11,6 +11,8 @@ import {JSDOM} from 'jsdom';
 import http from 'node:http';
 import {spawn} from 'node:child_process';
 
+process.env.CODEX_HOME = path.join(import.meta.dirname, 'fixtures');
+
 function setup(t){
   const parent=path.resolve(import.meta.dirname,'../runtime/tests');fs.mkdirSync(parent,{recursive:true});const root=fs.mkdtempSync(path.join(parent,'question-'));
   const store=new Store(root),c=store.newConversation('测试'),id=randomUUID();
@@ -87,7 +89,7 @@ test('Python 提问通道按 UTF-8 读取中文，原进程得到原问题的回
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   try{
-    const child=spawn('python',['ask_web.py','--request','test-request','--port',String(server.address().port)],{cwd:path.resolve(import.meta.dirname,'..'),windowsHide:true,stdio:['pipe','pipe','pipe']});
+    const child=spawn(process.platform==='win32'?'python':'python3',['ask_web.py','--request','test-request','--port',String(server.address().port)],{cwd:path.resolve(import.meta.dirname,'..'),windowsHide:true,stdio:['pipe','pipe','pipe']});
     let stdout='',stderr='';child.stdout.on('data',b=>stdout+=b.toString('utf8'));child.stderr.on('data',b=>stderr+=b.toString('utf8'));
     child.stdin.end(JSON.stringify(content));
     const code=await new Promise((resolve,reject)=>{child.on('error',reject);child.on('close',resolve);});

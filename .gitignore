@@ -9,3 +9,8 @@ public/rich.js
 public/rich.css
 public/fonts/
 *.dpapi
+uploads/
+*.sqlite*
+*.db
+.env.*
+.codex/
