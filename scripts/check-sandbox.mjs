@@ -1,6 +1,7 @@
 import {DockerRunner, TaskError} from '../sandbox.mjs';
 import {strict as assert} from 'node:assert';
 import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import {crc32} from 'node:zlib';
 import {setTimeout as delay} from 'node:timers/promises';
 
@@ -50,6 +51,11 @@ const status = await runner.check();
 assert.ok(status.ready, status.message);
 console.log('Rootless Docker, seccomp, read-only root, UID, capabilities, network and cgroup limits OK');
 const run = (kind, ext, bytes, signal) => runner.run({kind, ext, bytes, signal});
+const sample = readFileSync(new URL('../examples/PAW-sample.csv',import.meta.url));
+const sampleSummary = await run('summary','csv',sample);
+assert.deepEqual(sampleSummary.preview[2],['金额','2','0','2','23','11.5','6','17']);
+assert.match(sampleSummary.bytes.toString('utf8'),/"金额","2","0","2","23","11\.5","6","17"/);
+console.log('示例表格预览和下载内容核对通过，金额合计 23，平均值 11.5。');
 const values = Buffer.from('label,amount\n001,6\n002,17\n=SUM(A1),0.50\n');
 const summary = await run('summary','csv',values);
 assert.equal(summary.preview[2][4], '23.5');
