@@ -31,7 +31,18 @@ const listeners = [[app,config.port]];
 if (mcpServer) listeners.push([mcpServer,config.mcpPort]);
 await Promise.all(listeners.map(([server,port])=>new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);})));
 const data=path.join(root,'data',direct ? 'app-server' : '');
-const store=new Store(data);
+const subscribers = new Set();
+let invalidation;
+function changed() {
+  if (invalidation || !subscribers.size) return;
+  invalidation = setTimeout(() => {
+    invalidation = null;
+    for (const res of subscribers) {
+      if (!res.destroyed && !res.writableNeedDrain) res.write('data: changed\n\n');
+    }
+  }, 150);
+}
+const store=new Store(data, {exclusive:direct, changed});
 const service=direct ? new LocalService(store,config) : new ChatService(store,new NativeBridge(config),config);
 const csrf=randomBytes(24).toString('hex');
 const {token,tunnel,events,mcp}=direct ? {} : setupDot();
@@ -63,7 +74,19 @@ app.on('request',async(req,res)=>{
     if(req.headers.origin && ![`http://127.0.0.1:${config.port}`,`http://localhost:${config.port}`].includes(req.headers.origin))return json(res,403,{error:'来源不受信任。'});
     if(req.method==='POST'&&!equal(req.headers['x-dialog-csrf'],csrf))return json(res,403,{error:'请刷新页面后重试。'});
     const url=new URL(req.url,`http://127.0.0.1:${config.port}`);
-    if(req.method==='GET'&&url.pathname==='/api/state')return json(res,200,{csrf,direct,project:config.projectName,connection:service.connection,dot:events?.status(),tunnel:tunnel?.status(),models:service.modelList,notification:notificationSettings(store,config),defaultEmail:notificationSettings(store,config).email,emails:store.setting('emails')||(config.defaultEmail?[config.defaultEmail]:[]),conversations:store.conversations(),pending:store.active().length});
+    if (direct && req.method === 'GET' && url.pathname === '/api/tasks') {
+      return json(res, 200, store.taskOverview());
+    }
+    // Only invalidate the page. Never broadcast prompts, replies, or per-user metadata.
+    if (direct && req.method === 'GET' && url.pathname === '/api/updates') {
+      res.writeHead(200, {'Content-Type':'text/event-stream', 'X-Accel-Buffering':'no'});
+      res.write('retry: 3000\ndata: connected\n\n');
+      subscribers.add(res);
+      const ping = setInterval(() => { if (!res.writableNeedDrain) res.write(': ping\n\n'); }, 20000);
+      res.once('close', () => { clearInterval(ping); subscribers.delete(res); });
+      return;
+    }
+    if(req.method==='GET'&&url.pathname==='/api/state')return json(res,200,{csrf,direct,project:config.projectName,connection:service.connection,dot:events?.status(),tunnel:tunnel?.status(),models:service.modelList,notification:notificationSettings(store,config),defaultEmail:notificationSettings(store,config).email,emails:store.setting('emails')||(config.defaultEmail?[config.defaultEmail]:[]),conversations:store.conversations(),pending:direct ? store.openTaskCount() : store.active().length});
     if (direct && ['/api/notification-settings','/api/questions/','/api/tunnel/','/api/diagnostics'].some(p => url.pathname.startsWith(p))) {
       return json(res,404,{error:'直连模式未启用此功能。'});
     }
@@ -112,7 +135,7 @@ app.on('request',async(req,res)=>{
       if(/^\/fonts\/[A-Za-z0-9_-]+\.(?:woff2?|ttf)$/.test(url.pathname)){
         const font=path.join(root,'public',url.pathname);if(fs.existsSync(font)){res.writeHead(200,{'Content-Type':url.pathname.endsWith('woff2')?'font/woff2':url.pathname.endsWith('woff')?'font/woff':'font/ttf'});res.end(fs.readFileSync(font));return;}
       }
-      const file={'/':'index.html','/app.js':'app.js','/questions.js':'questions.js','/rich.js':'rich.js','/rich.css':'rich.css','/style.css':'style.css'}[url.pathname];
+      const file={'/':'index.html','/app.js':'app.js','/tasks.js':'tasks.js','/questions.js':'questions.js','/rich.js':'rich.js','/rich.css':'rich.css','/style.css':'style.css'}[url.pathname];
       if(file){res.writeHead(200,{'Content-Type':file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.js')?'text/javascript; charset=utf-8':'text/css; charset=utf-8'});res.end(fs.readFileSync(path.join(root,'public',file)));return;}
     }
     json(res,404,{error:'页面或接口不存在。'});
@@ -138,5 +161,10 @@ tunnel?.start();
 void service.refresh().catch(()=>{});
 const tick=setInterval(()=>{void service.tick().catch(()=>{});void events?.tick().catch(()=>{});},5000);
 const refresh=setInterval(()=>void service.refresh().catch(()=>{}),120000);
-function close(){service.close?.();tunnel?.stop();clearInterval(tick);clearInterval(refresh);app.close();mcpServer?.close();setTimeout(()=>process.exit(),1500).unref();}
+function close(){
+  clearInterval(tick); clearInterval(refresh); clearTimeout(invalidation);
+  for (const res of subscribers) res.end();
+  service.close?.(); tunnel?.stop(); app.close(); mcpServer?.close();
+  setTimeout(()=>process.exit(),1500).unref();
+}
 process.on('SIGINT',close);process.on('SIGTERM',close);

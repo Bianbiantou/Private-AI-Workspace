@@ -4,9 +4,28 @@ import path from 'node:path';
 import {randomUUID, createHash} from 'node:crypto';
 
 export class Store {
-  constructor(root) {
+  constructor(root, {exclusive = false, changed = () => {}} = {}) {
     this.root = root; fs.mkdirSync(path.join(root, 'uploads'), {recursive:true});
-    this.db = new DatabaseSync(path.join(root, 'history.sqlite'));
+    this.changed = changed;
+    // A second instance on a different port must not mark running tasks as interrupted.
+    if (exclusive) {
+      this.lock = new DatabaseSync(path.join(root, 'instance.sqlite'));
+      try { this.lock.exec('BEGIN EXCLUSIVE'); }
+      catch (e) {
+        this.lock.close();
+        throw new Error('无法独占工作台数据目录，请检查是否已有实例运行。', {cause: e});
+      }
+    }
+    try {
+      this.db = new DatabaseSync(path.join(root, 'history.sqlite'));
+      this.#initialize();
+    } catch (e) {
+      this.db?.close();
+      this.lock?.close();
+      throw e;
+    }
+  }
+  #initialize() {
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY,remote_id TEXT UNIQUE,title TEXT NOT NULL,archived INTEGER NOT NULL DEFAULT 0,updated TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES conversations(id),fingerprint TEXT NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL,created TEXT NOT NULL,updated TEXT NOT NULL,turn_id TEXT,summary TEXT NOT NULL DEFAULT '',reply TEXT NOT NULL DEFAULT '',error TEXT NOT NULL DEFAULT '',mail_status TEXT NOT NULL DEFAULT 'none',event_status TEXT NOT NULL DEFAULT 'pending');
@@ -56,6 +75,10 @@ export class Store {
     // Codex reports a thread total, including previous turns. Replace rather than sum notifications.
     this.db.prepare(`INSERT INTO conversation_usage(conversation_id,total_tokens) VALUES (?,?)
       ON CONFLICT(conversation_id) DO UPDATE SET total_tokens=excluded.total_tokens`).run(id,tokens);
+    this.changed();
+  }
+  openTaskCount() {
+    return this.db.prepare("SELECT COUNT(*) AS n FROM requests WHERE status IN ('pending','sending','sent','uncertain')").get().n;
   }
   taskOverview() {
     const counts = this.db.prepare(`SELECT COUNT(*) AS total,
@@ -102,6 +125,7 @@ export class Store {
     const now = new Date().toISOString();
     this.db.prepare('INSERT INTO requests(id,conversation_id,fingerprint,payload,status,created,updated) VALUES (?,?,?,?,?,?,?)').run(id,conversationId,fingerprint,JSON.stringify(payload),'pending',now,now);
     this.db.prepare('UPDATE conversations SET updated=? WHERE id=?').run(now,conversationId);
+    this.changed();
     return this.request(id);
   }
   update(id, fields) {
@@ -109,7 +133,8 @@ export class Store {
     if (Object.keys(fields).some(k=>!allowed.includes(k))) throw new Error('无效状态字段。');
     fields.updated = new Date().toISOString(); const keys = Object.keys(fields);
     this.db.prepare(`UPDATE requests SET ${keys.map(k=>k+'=?').join(',')} WHERE id=?`).run(...keys.map(k=>fields[k]),id);
+    this.changed();
     return this.request(id);
   }
-  close() { this.db.close(); }
+  close() { this.db.close(); this.lock?.close(); }
 }

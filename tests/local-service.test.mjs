@@ -27,6 +27,43 @@ async function fixture(t, mode = 'ok') {
   return {store, service, submit, c};
 }
 
+test('独占目录时拒绝第二个实例，正常关闭后才允许恢复发送中的请求', t => {
+  const root = fs.mkdtempSync(join(tmpdir(), 'paw-lock-'));
+  let store = new Store(root, {exclusive:true});
+  t.after(() => {
+    store.close();
+    fs.rmSync(root, {recursive:true, force:true});
+  });
+  const chat = store.newConversation('目录锁', 'projectless');
+  const id = randomUUID();
+  store.submit(id, chat.id, {model:'test-model'});
+  store.update(id, {status:'sending'});
+  assert.equal(store.openTaskCount(), 1);
+  assert.throws(() => new Store(root, {exclusive:true}), /独占/);
+  assert.equal(store.request(id).status, 'sending');
+  store.close();
+  store = new Store(root, {exclusive:true});
+  assert.equal(store.request(id).status, 'uncertain');
+});
+
+test('任务记录始终保留待核对和排队任务，另附最近 30 条结束记录', async t => {
+  const {store, submit} = await fixture(t);
+  const first = submit();
+  store.update(first.id, {status:'uncertain'});
+  const queued = submit({conversationId:store.newConversation('队列','projectless').id});
+  const chat = store.newConversation('历史','projectless');
+  const ids = [];
+  for (let i = 0; i < 32; i++) {
+    const {id} = submit({conversationId:chat.id});
+    store.update(id, {status:'completed'});
+    ids.push(id);
+  }
+  const {rows, counts} = store.taskOverview();
+  assert.equal(counts.total, 34);
+  assert.equal(counts.completed, 32);
+  assert.deepEqual(rows.map(r => r.id), [queued.id, first.id, ...ids.reverse().slice(0,30)]);
+});
+
 test('直连任务保留对话和轮次编号，附件只在对话目录内处理，重复提交不派发', async t => {
   const {store, service, submit, c} = await fixture(t);
   const file = store.upload('资料.csv', Buffer.from('test'));

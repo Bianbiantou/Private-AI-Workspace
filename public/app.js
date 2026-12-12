@@ -1,3 +1,4 @@
+import {taskPanel} from '/tasks.js';
 import {renderQuestions} from '/questions.js';
 import {renderMarkdown, imagePreview} from '/rich.js';
 const $=s=>document.querySelector(s),state={data:null,current:null,history:[],files:[],busy:false,used:false,requestId:null,scope:localStorage.getItem('scope')||'projectless'};
@@ -25,16 +26,33 @@ async function choose(c,save=true){if(state.busy)return;if(save)saveDraft();stat
 function saveDraft(){localStorage.setItem('draft:'+(state.current?.id||'new:'+state.scope),JSON.stringify({text:$('#message').value,model:$('#model').value,effort:$('#effort').value,files:state.files,requestId:state.requestId}));}
 function loadDraft(){let d={};try{d=JSON.parse(localStorage.getItem('draft:'+(state.current?.id||'new:'+state.scope))||'{}');}catch{}$('#message').value=d.text||'';if(state.data.models.some(m=>m.id===d.model))$('#model').value=d.model;refreshEfforts();if([...$('#effort').options].some(o=>o.value===d.effort))$('#effort').value=d.effort;state.files=d.files||[];state.requestId=d.requestId||null;renderFiles();resizeInput();}
 function renderFiles(){$('#attachments').replaceChildren(...state.files.map(f=>{const chip=el('span',f.name,'attachment'),remove=el('button','×');remove.type='button';remove.setAttribute('aria-label','移除 '+f.name);remove.onclick=()=>{state.requestId=null;state.files=state.files.filter(x=>x.id!==f.id);renderFiles();saveDraft();};if(f.mime)chip.prepend(imagePreview('/api/files/'+f.id,f.name,true));chip.append(remove);return chip;}));}
-async function history(){if(!state.current)return;const selected=state.current.id;const result=await api('/api/history?id='+encodeURIComponent(selected));if(state.current?.id!==selected)return;const stable=rows=>JSON.stringify(rows.map(({updated,...row})=>row));const changed=stable(state.history)!==stable(result);state.history=result;if(changed||$('#messages').dataset.conversation!==selected)renderHistory();}
+let historyRevision=0;
+async function history(){if(!state.current)return;const selected=state.current.id,revision=++historyRevision;const result=await api('/api/history?id='+encodeURIComponent(selected));if(state.current?.id!==selected||revision!==historyRevision)return;const stable=rows=>JSON.stringify(rows.map(({updated,...row})=>row));const changed=stable(state.history)!==stable(result);state.history=result;if(changed||$('#messages').dataset.conversation!==selected)renderHistory();}
 function renderHistory(){const box=$('#messages'),nearBottom=box.scrollHeight-box.scrollTop-box.clientHeight<100;const switched=box.dataset.conversation!==state.current.id;box.dataset.conversation=state.current.id;box.replaceChildren();
   if(!state.history.length){const d=el('div',undefined,'empty');d.append(el('p','在下方输入消息，继续这个对话。'),el('small','这里只显示通过本程序发送的消息和回复。'));box.append(d);}
-  for(const r of state.history){const user=el('article',undefined,'message user');user.append(el('pre',r.payload.text||'（附件消息）'));for(const f of r.payload.files){const a=el('a','▤ '+f.name,'file-link');a.href='/api/files/'+f.id+'?download=1';if(f.mime)user.append(imagePreview('/api/files/'+f.id,f.name));a.download=f.name;user.append(a);}const meta=el('div',`${new Date(r.created).toLocaleString('zh-CN')} · ${r.payload.model} · ${efforts[r.payload.effort]||r.payload.effort}`,'meta');user.append(meta);box.append(user);
+  for(const r of state.history){const user=el('article',undefined,'message user');user.id='request-'+r.id;user.append(el('pre',r.payload.text||'（附件消息）'));for(const f of r.payload.files){const a=el('a','▤ '+f.name,'file-link');a.href='/api/files/'+f.id+'?download=1';if(f.mime)user.append(imagePreview('/api/files/'+f.id,f.name));a.download=f.name;user.append(a);}const meta=el('div',`${new Date(r.created).toLocaleString('zh-CN')} · ${r.payload.model} · ${efforts[r.payload.effort]||r.payload.effort}`,'meta');user.append(meta);box.append(user);
     const answer=el('article',undefined,'message assistant');answer.append(el('div',(r.reply?(state.data.direct?'Codex · ':'Dot · '):'')+((r.questions||[]).some(q=>q.status==='pending')?'等待你的回答':(labels[r.status]||r.status)),'role'));if(r.reply){answer.append(renderMarkdown(r.reply,r.assets));for(const f of Object.values(r.assets||{})){const a=el('a','下载 '+f.name,'file-link');a.href='/api/files/'+f.id+'?download=1';a.download=f.name;answer.append(a);}const copy=el('button','复制回复','copy-reply');copy.onclick=()=>navigator.clipboard.writeText(r.reply).then(()=>toast('已复制回复。')).catch(()=>toast('复制失败，请选择文字复制。'));answer.append(copy);}else answer.append(el('div',r.status==='pending'?(state.data.direct?'已加入本机队列。':'消息和附件已保存在本机，等待Dot接收。'):r.status==='cancelled'?'本次请求已取消。':'处理状态会自动更新。','meta'));
     const status=el('div',undefined,'meta');status.title='请求编号：'+r.id;if(mails[r.mail_status])status.append(el('span',mails[r.mail_status],'badge'));if(r.error)status.append(el('div',r.error));if(r.status==='pending'||(state.data.direct&&r.status==='sent')){const b=el('button',r.status==='sent'?'中断任务':'取消排队');b.onclick=async()=>{try{await api('/api/cancel',{id:r.id});await history();}catch(e){toast(e.message);}};status.append(b);}if(r.status==='uncertain'||(!state.data.direct&&r.status==='sent')){const b=el('button','核对客户端结果');b.onclick=async()=>{b.disabled=true;try{await api('/api/reconcile',{id:r.id});await history();}catch(e){toast(e.message);}finally{b.disabled=false;}};status.append(b);}answer.append(renderQuestions(r,api,history,toast));answer.append(status);box.append(answer);
   }if(switched||nearBottom)box.scrollTop=box.scrollHeight;
 }
+const updateTasks=taskPanel({
+  api, labels, el, refresh,
+  async jump(row) {
+    if (state.busy) throw new Error('正在处理文件或消息，请稍后再试。');
+    const conversation=state.data.conversations.find(c=>c.id===row.conversation_id);
+    if (!conversation) throw new Error('对话列表已变化，请刷新。');
+    await choose(conversation);
+    const target=document.getElementById('request-'+row.id);
+    target?.scrollIntoView({block:'center'});
+    target?.animate([{backgroundColor:'#cbeadc'},{backgroundColor:'#f1f1f1'}],{duration:1400});
+  }
+});
+let refreshRevision=0, updates;
 async function refresh(){
-  const d=await api('/api/state');state.data=d;
+  const revision=++refreshRevision;
+  const d=await api('/api/state');
+  if (revision!==refreshRevision) return;
+  state.data=d;
   const project=$('#scope option[value="workbench-project"]');project.hidden=!d.project;
   project.textContent=d.project||'选定项目';
   if(!d.project&&state.scope!=='projectless'){state.scope='projectless';$('#scope').value=state.scope;}
@@ -44,6 +62,13 @@ async function refresh(){
     document.title='Private AI Workspace';
     document.body.classList.add('direct');
     labels.pending='等待执行';
+    $('#open-tasks').hidden=false;
+    $('#task-count').hidden=!d.pending;
+    $('#task-count').textContent=d.pending;
+    if (!updates && typeof EventSource!=='undefined') {
+      updates=new EventSource('/api/updates');
+      updates.onmessage=()=>refresh().catch(()=>{});
+    }
     dotStatus.textContent='Codex 直连';
     dotStatus.classList.toggle('online',d.connection.ok);
     $('#desktop-status').textContent=d.connection.ok?'已连接':'未连接';
@@ -64,7 +89,7 @@ async function refresh(){
   if(!state.notificationDirty&&!state.notificationSaving&&d.notification.version>=(state.notificationVersion??0)){$('#email').value=d.notification.email;$('#notify').checked=d.notification.enabled;state.notificationVersion=d.notification.version;}
   $('#email-options').replaceChildren(...d.emails.map(email=>{const o=el('option');o.value=email;return o;}));
   if(state.current)state.current=d.conversations.find(c=>c.id===state.current.id)||state.current;
-  renderList();await history();
+  renderList();await Promise.all([history(),updateTasks()]);
 }
 async function addFiles(files){
   if(state.busy||!state.data)return; if(state.files.length+files.length>12)return toast('最多添加 12 个附件。');state.busy=true;$('#send').disabled=true;
@@ -134,7 +159,7 @@ $('#notify').checked=false;$('#email').disabled=false;
 await refresh().then(async()=>{const previous=state.data.conversations.find(c=>c.id===localStorage.getItem('current')&&c.scope===state.scope);if(previous)await choose(previous,false);else loadDraft();}).catch(e=>toast(e.message));
 async function poll(){
   try { await refresh(); } catch {}
-  setTimeout(poll, state.data?.direct && state.data.pending ? 1200 : 5000);
+  setTimeout(poll, updates?.readyState===1 ? (state.data.pending ? 3000 : 10000) : state.data?.direct && state.data.pending ? 1200 : 5000);
 }
 setTimeout(poll, 2000);
 
