@@ -1,0 +1,23 @@
+mixed-port: 7890
+allow-lan: false
+bind-address: '127.0.0.1'
+mode: rule
+log-level: silent
+ipv6: true
+tun:
+  enable: false
+dns:
+  enable: false
+profile:
+  store-selected: true
+proxy-providers:
+  subscription:
+    type: file
+    path: ./nodes.yaml
+proxy-groups:
+  - name: PAW
+    type: select
+    proxies: [REJECT]
+    use: [subscription]
+rules:
+  - MATCH,PAW

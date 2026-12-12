@@ -1,0 +1,17 @@
+[Unit]
+Description=Mihomo local proxy for selected applications
+After=network.target
+
+[Service]
+Type=simple
+UMask=0077
+ExecStart=%h/.local/bin/mihomo -d %h/.config/mihomo -ext-ctl-unix %h/.config/mihomo/control.sock
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+Restart=on-failure
+RestartSec=5
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=default.target

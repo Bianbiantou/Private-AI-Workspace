@@ -14,3 +14,6 @@ uploads/
 *.db
 .env.*
 .codex/
+nodes.yaml
+nodes.yml
+*.sock

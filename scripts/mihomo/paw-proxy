@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Interactive control of a private, user-level Mihomo file provider on Debian."""
+import argparse
+import getpass
+import http.client
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import tempfile
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+
+HOME = Path.home() / ".config" / "mihomo"
+NODES = HOME / "nodes.yaml"
+GROUP = "/proxies/PAW"
+PROVIDER = "/providers/proxies/subscription"
+LIMIT = 8 * 1024 * 1024
+
+
+class Controller(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(10)
+        self.sock.connect(str(HOME / "control.sock"))
+
+
+def api(path, method="GET", body=None):
+    client = Controller("localhost")
+    try:
+        client.request(method, path, json.dumps(body) if body else None,
+                       {"Content-Type": "application/json"})
+        response = client.getresponse()
+        raw = response.read()
+        if not 200 <= response.status < 300:
+            raise RuntimeError(f"本机控制接口返回 {response.status}，请检查订阅格式。")
+        return json.loads(raw) if raw else None
+    finally:
+        client.close()
+
+
+def display(name):
+    return "".join(c for c in name if not unicodedata.category(c).startswith("C"))
+
+
+def available():
+    names = {p["name"] for p in api(PROVIDER)["proxies"]
+             if p["type"].lower() not in {"reject", "rejectdrop", "direct", "compatible", "pass"}}
+    return [name for name in api(GROUP)["all"] if name != "REJECT" and name in names]
+
+
+def select(name):
+    api(GROUP, "PUT", {"name": name})
+    if api(GROUP)["now"] != name:
+        raise RuntimeError("未能确认节点选择。")
+
+
+def choose():
+    nodes = available()
+    if not nodes:
+        raise RuntimeError("没有可用节点，请先执行 paw-proxy import。")
+    print("0. 暂停代理（拒绝请求）")
+    for i, name in enumerate(nodes, 1):
+        print(f"{i}. {display(name)}")
+    index = input("请输入编号，回车保持原选择：").strip()
+    if not index:
+        return
+    if not index.isdecimal() or int(index) > len(nodes):
+        raise RuntimeError("编号无效。")
+    select((["REJECT"] + nodes)[int(index)])
+
+
+class HttpsOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme != "https":
+            raise RuntimeError("订阅重定向到了非 HTTPS 地址，已拒绝。")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def download():
+    if not sys.stdin.isatty():
+        raise RuntimeError("请在自己的交互式终端输入订阅。")
+    url = getpass.getpass("粘贴服务商的 Clash HTTPS 订阅链接，输入不会显示：").strip()
+    if urllib.parse.urlsplit(url).scheme != "https":
+        raise RuntimeError("只接受 HTTPS 订阅链接。")
+    request = urllib.request.Request(url, headers={"User-Agent": "clash.meta"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), HttpsOnly())
+    try:
+        with opener.open(request, timeout=30) as response:
+            if response.headers.get_content_type() == "text/html":
+                raise RuntimeError("收到网页，请使用订阅链接。")
+            return response.read(LIMIT + 1)
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"订阅服务返回 HTTP {exc.code}，请确认链接和套餐状态。") from None
+    except OSError:
+        raise RuntimeError("无法下载订阅，请检查网络或使用本地文件导入。") from None
+
+
+def replace(data):
+    with tempfile.NamedTemporaryFile(dir=HOME, delete=False) as f:
+        f.write(data)
+    os.replace(f.name, NODES)
+    api(PROVIDER, "PUT")
+
+
+def update(data):
+    if not data.strip() or len(data) > LIMIT or data.lstrip().startswith(b"<"):
+        raise RuntimeError("订阅为空、超过 8 MiB 或格式错误。")
+    old, current = NODES.read_bytes(), api(GROUP)["now"]
+    select("REJECT")
+    try:
+        replace(data)
+        for _ in range(20):
+            if available():
+                return
+            time.sleep(0.1)
+        raise RuntimeError("没有识别到代理节点。")
+    except BaseException:
+        replace(old)
+        if current in api(GROUP)["all"]:
+            select(current)
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description="管理本机 Mihomo 代理")
+    parser.add_argument("action", choices=["import", "file", "choose", "status", "pause"], nargs="?", default="status")
+    action = parser.parse_args().action
+    os.umask(0o077)
+    if HOME.is_symlink() or HOME.stat().st_uid != os.getuid() or HOME.stat().st_mode & 0o077:
+        raise RuntimeError("配置目录仅可由当前用户访问，请检查权限。")
+    api(GROUP)
+    if action in {"import", "file"}:
+        if action == "file":
+            with Path(input("订阅文件路径：").strip()).expanduser().open("rb") as f:
+                data = f.read(LIMIT + 1)
+        else:
+            data = download()
+        update(data)
+        print("订阅导入成功。")
+    if action in {"import", "file", "choose"}:
+        choose()
+    elif action == "pause":
+        select("REJECT")
+    name = api(GROUP)["now"]
+    print("当前节点：", "已暂停" if name == "REJECT" else display(name))
+    print("可选节点数：", len(available()))
+    print("HTTP / SOCKS5 代理地址：127.0.0.1:7890")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("操作已取消。")
+    except RuntimeError as e:
+        sys.exit(str(e))
+    except (OSError, ValueError, http.client.HTTPException, KeyError):
+        sys.exit("操作失败，请检查文件、订阅及 systemctl --user status mihomo。")
