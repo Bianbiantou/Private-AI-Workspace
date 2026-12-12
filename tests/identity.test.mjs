@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync, rmSync, renameSync, readFileSync} from 'node:fs';
+import {mkdtempSync, rmSync, renameSync, readFileSync, writeFileSync, chmodSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {randomBytes} from 'node:crypto';
@@ -144,4 +144,60 @@ test('失败次数限制跨服务重启生效，窗口到期后可再试', async
     next(300001);
     await assert.rejects(again.login({username:'absent'}), {status:401});
   } finally { again.close(); }
+});
+
+test('发现错误的账号密钥时停止启动，旧版数据库仅在解密验证后记录密钥标记', async t => {
+  const {accounts:a, begin, complete, root, now} = fixture(t);
+  const login = complete(await begin(a.setup().code));
+  const file = join(root,'totp.key');
+  const key = readFileSync(file);
+  a.close();
+  writeFileSync(file,randomBytes(32));
+  assert.throws(() => new Accounts(root,{now}), /不匹配/);
+  writeFileSync(file,key);
+  const legacy = new Accounts(root,{now});
+  legacy.db.exec('DROP TABLE key_verification');
+  legacy.close();
+  writeFileSync(file,randomBytes(32));
+  assert.throws(() => new Accounts(root,{now}), /不匹配/);
+  writeFileSync(file,key);
+  const restored = new Accounts(root,{now});
+  try {
+    assert.equal(restored.session(login.secret).role,'owner');
+    assert.equal(restored.db.prepare('SELECT count(*) AS n FROM key_verification').get().n,1);
+  } finally { restored.close(); }
+  if (process.getuid) {
+    chmodSync(root,0o755);
+    assert.throws(() => new Accounts(root), /700/);
+    chmodSync(root,0o700);
+    chmodSync(file,0o644);
+    assert.throws(() => new Accounts(root), /权限/);
+  }
+});
+
+test('补发恢复码要求有效会话、密码和新动态码，撤销其他设备及待完成的旧恢复申请', async t => {
+  const {accounts:a, begin, complete, next, password, otp} = fixture(t);
+  const enrollment = await begin(a.setup().code);
+  const login = complete(enrollment);
+  const session = a.session(login.secret);
+  next();
+  const other = await a.login({username:'owner',password,code:otp(enrollment)});
+  const stale = await a.recover({username:'owner',password,code:login.recoveryCodes[0]});
+  await assert.rejects(a.replaceCodes(session,{password,code:otp(enrollment)}));
+  next();
+  const form = {password,code:otp(enrollment)};
+  await assert.rejects(a.replaceCodes(session,{...form,password:'wrong'}),{status:400});
+  const results = await Promise.allSettled([a.replaceCodes(session,form),a.replaceCodes(session,form)]);
+  assert.equal(results.filter(item => item.status === 'fulfilled').length,1);
+  const {recoveryCodes} = results.find(item => item.status === 'fulfilled').value;
+  assert.equal(new Set(recoveryCodes).size,8);
+  assert.ok(a.session(login.secret));
+  assert.equal(a.session(other.secret),null);
+  assert.throws(() => complete(stale), /已失效/);
+  await assert.rejects(a.recover({username:'owner',password,code:login.recoveryCodes[1]}));
+  next();
+  a.revokeAll(session.id);
+  await assert.rejects(a.replaceCodes(session,{password,code:otp(enrollment)}));
+  const fresh = await a.recover({username:'owner',password,code:recoveryCodes[0]});
+  assert.ok(complete(fresh).secret);
 });

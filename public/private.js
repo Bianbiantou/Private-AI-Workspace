@@ -1,3 +1,4 @@
+import {showRecovery} from './recovery.js';
 const $ = id => document.getElementById(id);
 const tools = {
   summary:{name:'表格汇总',accept:'.csv,.tsv,.xlsx',hint:'以首行为列名，统计数字、空白、合计和平均值。Excel 只读取第一张工作表的已保存值。'},
@@ -35,7 +36,7 @@ const state = {
   me:null, view:'files', file:null, sending:false, taskId:null, quota:null, page:0,
   cursors:[''], more:null, revision:0, events:null, expired:false, detail:null
 };
-let messageTimeout, refreshTimeout;
+let messageTimeout, refreshTimeout, clearRecovery;
 function toast(message) {
   clearTimeout(messageTimeout);
   $('toast').textContent = message;
@@ -46,6 +47,7 @@ function leave() {
   if (state.expired) return;
   state.expired = true;
   state.events?.close();
+  clearRecovery?.();
   document.body.replaceChildren();
   location.replace('/');
 }
@@ -61,7 +63,7 @@ async function api(path, data, extra = {}) {
   }
   Object.assign(headers,extra);
   const res = await fetch('/api/' + path,init);
-  if (res.status === 401 && path !== 'password') {
+  if (res.status === 401) {
     leave();
     throw new Error('请重新登录。');
   }
@@ -74,6 +76,7 @@ async function perform(button, run) {
   $('modal-error').textContent = '';
   try { await run(); }
   catch (e) {
+    if (state.expired) return;
     if ($('modal').open) $('modal-error').textContent = e.message;
     else toast(e.message);
   } finally { button.disabled = false; }
@@ -87,6 +90,7 @@ function dialog(title) {
   return $('modal-body');
 }
 function close() { $('modal').close(); }
+$('modal').oncancel = event => { if ($('close').hidden) event.preventDefault(); };
 $('close').onclick = close;
 $('modal').onclose = () => {
   state.detail = null;
@@ -349,15 +353,51 @@ function sessions(rows) {
       '退出该设备','此设备需要重新登录才能使用工作台。','退出',() => api('revoke',{id:item.id})))
   )));
 }
+$('replace-codes').onclick = () => {
+  const body = dialog('重新生成恢复码');
+  body.append($('codes-template').content.cloneNode(true));
+  const form = $('codes-form');
+  form.elements.password.focus();
+  form.onsubmit = event => {
+    event.preventDefault();
+    if ($('close').hidden) return;
+    $('close').hidden = true;
+    return perform(form.querySelector('button'),async () => {
+      try {
+        const {recoveryCodes} = await api('recovery-codes',{
+          password:form.elements.password.value, code:form.elements.code.value.trim()
+        });
+        if (state.expired) return;
+        form.reset();
+        $('modal-title').textContent = '保存新恢复码';
+        body.replaceChildren(el('p','旧码已失效。新码仅显示一次，请将它们离线保存。','subtle'));
+        clearRecovery = showRecovery(body,recoveryCodes,() => {
+          clearRecovery = null;
+          $('close').hidden = false;
+          close();
+          void refresh();
+        });
+        $('continue').focus({preventScroll:true});
+      } finally {
+        if (!state.expired && !clearRecovery) $('close').hidden = false;
+      }
+    });
+  };
+};
 $('password-form').onsubmit = async event => {
   event.preventDefault();
-  const button = event.submitter;
+  if ($('replacement').value !== $('repeat').value) {
+    $('repeat').focus();
+    $('password-error').textContent = '两次输入的新密码不一致。';
+    return;
+  }
+  const button = $('password-form').querySelector('button');
   button.disabled = true;
   $('password-error').textContent = '';
   try {
     await api('password',{password:$('current').value,replacement:$('replacement').value,code:$('otp').value.trim()});
     leave();
-  } catch (e) { $('password-error').textContent = e.message; }
+  } catch (e) { if (!state.expired) $('password-error').textContent = e.message; }
   finally { button.disabled = false; }
 };
 $('logout').onclick = () => perform($('logout'),async () => { await api('logout',{}); leave(); });
@@ -375,7 +415,7 @@ function navigate(view) {
       document.title = button.textContent + ' · Private AI Workspace';
     } else button.removeAttribute('aria-current');
   }
-  void refresh();
+  return refresh();
 }
 for (const button of document.querySelectorAll('[data-view]')) button.onclick = () => navigate(button.dataset.view);
 async function refresh() {
@@ -419,6 +459,7 @@ if (typeof EventSource !== 'undefined' && !state.expired) {
   };
 }
 window.addEventListener('pagehide', () => {
+  state.expired = true;
   state.events?.close();
   document.body.replaceChildren();
 });
@@ -427,6 +468,6 @@ document.addEventListener('visibilitychange',() => { if (!document.hidden && !st
 async function poll() {
   if (state.expired) return;
   if (!document.hidden) await refresh();
-  setTimeout(poll,state.events?.readyState === 1 ? 30000 : 5000);
+  if (!state.expired) window.setTimeout(poll,state.events?.readyState === 1 ? 30000 : 5000);
 }
-setTimeout(poll,5000);
+window.setTimeout(poll,5000);

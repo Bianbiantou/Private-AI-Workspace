@@ -47,10 +47,16 @@ test('首次注册界面本地绘制二维码，验证后只呈现一次恢复�
   $('invite').value = invitation.code;
   $('username').value = 'owner';
   $('password').value = randomBytes(24).toString('hex');
+  $('repeat').value = 'not-the-same';
+  await $('credentials').onsubmit({preventDefault(){}});
+  assert.match($('auth-error').textContent,/不一致/);
+  assert.deepEqual(routes,['/api/setup']);
+  $('repeat').value = $('password').value;
   await $('credentials').onsubmit({preventDefault(){}});
   assert.ok(cells > 100);
   assert.equal($('pair').hidden,false);
   assert.equal($('password').value,'');
+  assert.equal($('repeat').value,'');
   assert.equal($('invite').value,'');
   $('verify').value = URI.parse(uri).generate();
   await $('pair').onsubmit({preventDefault(){}});
@@ -62,8 +68,10 @@ test('首次注册界面本地绘制二维码，验证后只呈现一次恢复�
   assert.match(privatePage,/文件任务/);
   assert.doesNotMatch(privatePage,/初始化码/);
   assert.equal(window.localStorage.length + window.sessionStorage.length,0);
+  assert.equal(window.dispatchEvent(new window.Event('beforeunload',{cancelable:true})),false);
   window.dispatchEvent(new window.Event('pagehide'));
   assert.equal($('backup-codes').children.length,0);
+  assert.equal(window.dispatchEvent(new window.Event('beforeunload',{cancelable:true})),true);
 });
 
 test('账号版不加载外部脚本，未登录页不包含工作台内容或真实域名', () => {

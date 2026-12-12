@@ -109,6 +109,7 @@
           <form id="password-form">
             <label>当前密码<input id="current" type="password" autocomplete="current-password" required maxlength="256"></label>
             <label>新密码<input id="replacement" type="password" autocomplete="new-password" required minlength="12" maxlength="256" placeholder="12 至 128 个字符"></label>
+            <label>确认新密码<input id="repeat" type="password" autocomplete="new-password" required maxlength="256" placeholder="再次输入新密码"></label>
             <label>动态码<input id="otp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required placeholder="输入最新的 6 位动态码"></label>
             <button class="primary wide">保存并退出所有设备</button>
             <p class="error" id="password-error" role="alert"></p>
@@ -117,7 +118,12 @@
         <section class="panel group">
           <h2>登录设备</h2><p class="subtle">单次登录有效期 12 小时，最多同时保留 5 个会话。</p>
           <div id="sessions"></div>
-          <div class="hint"><strong>更换验证器</strong><p>退出登录后选择「更换验证器」，输入账号、密码和一份恢复码。完成后旧设备和整批旧恢复码将失效。</p></div>
+          <div class="hint">
+            <strong>更换验证器</strong>
+            <p>退出登录后选择「更换验证器」，输入账号、密码和一份恢复码。完成后旧设备和整批旧恢复码将失效。</p>
+            <p>如果找不到恢复码，仍能使用验证器时可在这里补发。</p>
+            <button class="link" id="replace-codes">重新生成恢复码</button>
+          </div>
         </section>
       </div>
     </section>
@@ -128,6 +134,14 @@
     <div id="modal-body"></div>
     <p id="modal-error" role="alert" class="error"></p>
   </dialog>
+  <template id="codes-template">
+    <p class="subtle">生成 8 份新恢复码，整批旧码立即失效，其他设备将退出登录。验证器保持不变。</p>
+    <form id="codes-form">
+      <label>当前密码<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+      <label>动态码<input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required placeholder="输入尚未使用的 6 位动态码"></label>
+      <button class="primary wide">确认生成并退出其他设备</button>
+    </form>
+  </template>
   <div id="toast" role="status" hidden></div>
   <script type="module" src="/private.js"></script>
 </body>

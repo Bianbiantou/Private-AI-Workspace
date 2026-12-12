@@ -1,4 +1,5 @@
 import {drawQR} from './qr.js';
+import {showRecovery} from './recovery.js';
 const $ = id => document.getElementById(id);
 let initialized = false, mode, ticket, busy = false;
 const forms = {
@@ -38,6 +39,8 @@ function show(page) {
   $('password').placeholder = register ? '12 至 128 个字符' : '输入密码';
   $('password').autocomplete = register ? 'new-password' : 'current-password';
   $('password').minLength = register ? 12 : 1;
+  $('repeat-field').hidden = !register;
+  $('repeat').required = register;
   $('code-field').hidden = register;
   $('code').required = !register && !!button;
   $('code-label').textContent = login ? '动态码' : '恢复码';
@@ -54,16 +57,6 @@ function show(page) {
 }
 for (const page of ['login','enroll','recover']) $(page).onclick = () => show(page);
 $('restart').onclick = () => show(initialized ? 'login' : 'setup');
-$('continue').onclick = () => {
-  $('backup-codes').replaceChildren();
-  location.replace('/');
-};
-$('copy-codes').onclick = async () => {
-  try {
-    await navigator.clipboard.writeText([...$('backup-codes').children].map(node=>node.textContent).join('\n'));
-    $('copy-codes').textContent = '已复制，请妥善保管';
-  } catch { error('无法使用剪贴板，请手动保存。'); }
-};
 
 async function submit(path, body) {
   const response = await fetch('/api/' + path, {method:'POST',
@@ -78,11 +71,7 @@ async function submit(path, body) {
     $('verify').focus({preventScroll:true});
   } else if (result.recoveryCodes) {
     show('backup');
-    $('backup-codes').replaceChildren(...result.recoveryCodes.map(text => {
-      const code = document.createElement('code');
-      code.textContent = text;
-      return code;
-    }));
+    showRecovery($('backup'),result.recoveryCodes,() => location.replace('/'),'我已安全保存，进入工作台');
   } else {
     if (!(await fetch('/api/me')).ok) throw new Error('浏览器没有保存登录状态，请使用支持本机安全 Cookie 的浏览器。');
     location.replace('/');
@@ -92,6 +81,10 @@ for (const form of document.querySelectorAll('form')) form.onsubmit = async even
   event.preventDefault();
   if (busy) return;
   error('');
+  if ((mode === 'setup' || mode === 'enroll') && $('password').value !== $('repeat').value) {
+    $('repeat').focus();
+    return error('两次输入的密码不一致。');
+  }
   busy = true;
   document.querySelectorAll('button').forEach(b => { b.disabled = true; });
   try {
@@ -109,7 +102,6 @@ for (const form of document.querySelectorAll('form')) form.onsubmit = async even
 window.addEventListener('pagehide', () => {
   clearPair();
   $('credentials').reset();
-  $('backup-codes').replaceChildren();
 });
 window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 try {

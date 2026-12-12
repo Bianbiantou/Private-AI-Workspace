@@ -9,7 +9,8 @@ import {DockerRunner, maxInput} from './sandbox.mjs';
 const root = import.meta.dirname;
 const files = new Map([
   ['/accounts.css','text/css'], ['/access.js','text/javascript'],
-  ['/qr.js','text/javascript'], ['/private.js','text/javascript'], ['/mark.svg','image/svg+xml']
+  ['/qr.js','text/javascript'], ['/private.js','text/javascript'], ['/mark.svg','image/svg+xml'],
+  ['/recovery.js','text/javascript']
 ]);
 const authRoutes = new Set(['/api/login','/api/enroll','/api/confirm','/api/recover']);
 const missing = () => { throw new RequestError(404, '页面或记录不存在。'); };
@@ -201,6 +202,10 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
       } else if (path === '/api/password') {
         await accounts.changePassword(session,body);
         putCookie(res,name,'');
+      } else if (path === '/api/recovery-codes') {
+        const result = await accounts.replaceCodes(session,body);
+        notify(session.id);
+        return json(res,result);
       } else if (path === '/api/cancel') {
         jobs.cancel(session.id,body.id);
       } else if (path === '/api/remove') {

@@ -16,7 +16,7 @@
     <div class="access-info">
       <p class="eyebrow">PAW &nbsp; / &nbsp; FILES</p>
       <h1>私人文件工作台</h1>
-      <p>在家里的服务器上汇总表格、转换格式、提取文档正文。文件只在本机处理。</p>
+      <p>在家里的服务器上汇总表格、转换格式、提取文档正文。文件处理全程离线。</p>
       <svg class="sheets" viewBox="0 0 410 236" fill="none" aria-hidden="true">
         <defs>
           <pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#87aa99" opacity=".45"/></pattern>
@@ -45,13 +45,14 @@
     <section class="panel access-card" aria-labelledby="form-title">
       <h2 id="form-title">连接工作台</h2>
       <p id="form-intro" class="subtle">正在检查初始化状态…</p>
-      <div id="setup-hint" class="hint" hidden>请在 Debian 项目目录运行 <code>pnpm owner:setup</code>，将终端显示的一次性初始化码填入下方。有效期 15 分钟。</div>
+      <div id="setup-hint" class="hint" hidden>粘贴启动窗口中的一次性初始化码，有效期 15 分钟。如需重新生成，可在 Debian 项目目录运行 <code>pnpm owner:setup</code>，旧码会立即失效。</div>
       <form id="credentials" hidden>
         <label id="invite-field" hidden><span id="invite-label">邀请码</span>
           <input id="invite" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="80" placeholder="粘贴一次性邀请码">
         </label>
         <label>账号<input id="username" autocomplete="username" placeholder="输入账号" autocapitalize="off" spellcheck="false" maxlength="32" required></label>
         <label>密码<input id="password" type="password" autocomplete="current-password" placeholder="输入密码" maxlength="256" required></label>
+        <label id="repeat-field" hidden>确认密码<input id="repeat" type="password" autocomplete="new-password" placeholder="再次输入密码" maxlength="256"></label>
         <label id="code-field"><span id="code-label">动态码</span>
           <input id="code" inputmode="numeric" autocomplete="one-time-code" placeholder="验证器中的 6 位数字" maxlength="6">
         </label>
@@ -63,11 +64,7 @@
         <label>动态码<input id="verify" inputmode="numeric" pattern="[0-9]{6}" required autocomplete="one-time-code" maxlength="6" placeholder="输入 6 位动态码"></label>
         <button class="primary wide">确认绑定</button>
       </form>
-      <div id="backup" hidden>
-        <div id="backup-codes"></div>
-        <button class="outline wide" id="copy-codes">复制恢复码</button>
-        <button class="primary wide" id="continue">我已安全保存，进入工作台</button>
-      </div>
+      <div id="backup" hidden></div>
       <p id="auth-error" class="error" role="alert"></p>
       <div class="access-switch" id="switcher" hidden>
         <button id="login" class="link" hidden>返回登录</button>

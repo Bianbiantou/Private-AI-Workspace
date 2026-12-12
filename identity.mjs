@@ -71,10 +71,24 @@ export class Accounts {
   constructor(root, {now = Date.now} = {}) {
     this.now = now;
     mkdirSync(root, {mode:0o700, recursive:true});
-    if (!lstatSync(root).isDirectory()) throw new Error('账号目录无效。');
+    const directory = lstatSync(root);
+    if (!directory.isDirectory() || (process.getuid && (directory.uid !== process.getuid() || directory.mode & 0o077))) {
+      throw new Error('账号目录应归当前用户所有，权限应为 700。');
+    }
     const database = join(root, 'accounts.sqlite');
+    if (existsSync(database) && !lstatSync(database).isFile()) throw new Error('账号数据库路径无效。');
     this.#key = readKey(root, database);
     const db = this.db = new DatabaseSync(database);
+    try {
+      this.#initialize();
+      this.cleanup();
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+  #initialize() {
+    const db = this.db;
     db.exec(`PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS users(
         id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, role TEXT NOT NULL CHECK(role IN ('owner','member')),
@@ -94,8 +108,23 @@ export class Accounts {
       CREATE TABLE IF NOT EXISTS recovery(user_id TEXT NOT NULL REFERENCES users, hash TEXT NOT NULL,
         PRIMARY KEY(user_id,hash));
       CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY, hits INTEGER NOT NULL, until INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS key_verification(id INTEGER PRIMARY KEY CHECK(id=1), tag TEXT NOT NULL);
     `);
-    this.cleanup();
+    this.#transaction(() => {
+      const tag = createHmac('sha256',this.#key).update('paw:accounts:totp-key:v1').digest('hex');
+      const record = db.prepare('SELECT tag FROM key_verification WHERE id=1').get();
+      const mismatch = '账号密钥与数据库不匹配，请从同一份备份恢复。';
+      if (record) {
+        if (!same(tag,record.tag)) throw new Error(mismatch);
+        return;
+      }
+      // Before recording a key for an older database, authenticate its existing secrets.
+      for (const user of db.prepare('SELECT id,totp FROM users').iterate()) {
+        try { this.#decrypt(user); }
+        catch { throw new Error(mismatch); }
+      }
+      db.prepare('INSERT INTO key_verification VALUES(1,?)').run(tag);
+    });
   }
   close() { this.#enrollments.clear(); this.db.close(); }
   cleanup() {
@@ -231,13 +260,13 @@ export class Accounts {
     this.#enrollments.delete(key);
     return result;
   }
-  async #authenticate({username, password}) {
+  async #authenticate({username, password}, status = 401) {
     const name = normalize(username);
     this.#throttle('login:' + digest(name));
     const user = this.db.prepare('SELECT * FROM users WHERE username=?').get(name);
     const value = typeof password === 'string' && password.length <= 256 ? password : '';
     const hash = await this.#derive(value || 'invalid', user?.salt ?? this.#dummySalt);
-    check(user && value && same(user.password, hash) && !user.disabled, badLogin, 401);
+    check(user && value && same(user.password, hash) && !user.disabled, badLogin, status);
     return user;
   }
   async recover(body) {
@@ -260,18 +289,31 @@ export class Accounts {
   }
   async changePassword(session, {password, replacement, code}) {
     checkPassword(replacement);
-    const user = await this.#authenticate({username:session.username, password});
+    const user = await this.#authenticate({username:session.username, password},400);
     check(password.normalize('NFC') !== replacement.normalize('NFC'), '请设置与旧密码不同的新密码。');
     const salt = randomBytes(16).toString('hex');
     const encoded = await this.#derive(replacement, salt);
-    const step = verifyCode(totp(user.username, this.#decrypt(user)), code, this.now());
     this.#transaction(() => {
-      const result = this.db.prepare(`UPDATE users SET salt=?,password=?,last_step=?
-        WHERE id=? AND disabled=0 AND password=? AND totp=? AND last_step<? AND
-          EXISTS(SELECT 1 FROM sessions WHERE user_id=? AND id=? AND expires>?)`)
-        .run(salt, encoded, step, user.id, user.password, user.totp, step, user.id, session.sessionId, this.now());
-      check(result.changes, badLogin);
+      this.#confirmSession(session,user,code);
+      this.db.prepare('UPDATE users SET salt=?,password=? WHERE id=?').run(salt,encoded,user.id);
       this.revokeAll(user.id);
+    });
+  }
+  #confirmSession(session, user, code) {
+    const step = verifyCode(totp(user.username, this.#decrypt(user)), code, this.now());
+    const result = this.db.prepare(`UPDATE users SET last_step=?
+      WHERE id=? AND disabled=0 AND password=? AND totp=? AND last_step<? AND
+        EXISTS(SELECT 1 FROM sessions WHERE user_id=? AND id=? AND expires>?)`)
+      .run(step, user.id, user.password, user.totp, step, user.id, session.sessionId, this.now());
+    check(result.changes, badLogin);
+    this.db.prepare('DELETE FROM attempts WHERE bucket=?').run('login:' + digest(user.username));
+  }
+  async replaceCodes(session, {password, code}) {
+    const user = await this.#authenticate({username:session.username, password},400);
+    return this.#transaction(() => {
+      this.#confirmSession(session,user,code);
+      this.db.prepare('DELETE FROM sessions WHERE user_id=? AND id<>?').run(user.id,session.sessionId);
+      return {recoveryCodes:this.#codes(user.id)};
     });
   }
   #newSession(userId, client = '') {
