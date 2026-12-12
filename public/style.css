@@ -16,3 +16,8 @@ dialog{width:480px;max-width:calc(100% - 32px);max-height:85dvh;overflow:auto;bo
 /* 问题与回答保留在原消息旁，窄屏自动换行。 */
 .question-card{margin:18px 0;padding:18px;border:1px solid #d8dee8;border-radius:12px;background:#fafbfd}
 .question-card h3{margin:0 0 14px;font-size:16px}.question-card fieldset{border:0;padding:0;margin:16px 0;min-width:0}.question-card legend{font-weight:600;white-space:pre-wrap;line-height:1.6;margin-bottom:10px}.question-options{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}.question-options button{white-space:normal;text-align:left;border:1px solid #d3d9e2;border-radius:8px;padding:9px 12px;background:white}.question-options button[aria-pressed=true]{background:#e8eefb;border-color:#4d6cb3}.question-card textarea{width:100%;box-sizing:border-box;resize:vertical;border:1px solid #cdd3dd;border-radius:8px;padding:10px;background:white;color:#202632;font:inherit}.question-submit{padding:10px 16px;border:0;border-radius:8px;background:#243b62;color:white}.question-card p{white-space:pre-wrap;overflow-wrap:anywhere}#email-save-status{font-size:11px}.compose-footer{flex-wrap:wrap}
+
+.direct #scope,.direct .compose-footer label,.direct #email,.direct #email-save-status,
+.direct #connection-dialog details,.direct .history-settings{display:none}
+.direct .compose-footer::before{content:"仅供本人使用 · 任务依次执行"}
+.direct #dot-status{white-space:nowrap}

@@ -26,6 +26,7 @@ export class AppServer {
     const child = this.#child = spawn(command, args, {
       cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore']
     });
+    this.exited = new Promise(resolve => child.once('close', resolve));
     const broken = () => this.close(new Error('Codex 连接中断，执行结果待核对。'));
     child.once('error', e => this.close(new Error('无法启动 Codex：' + e.code)));
     child.once('close', broken);
@@ -68,7 +69,7 @@ export class AppServer {
   get closed() { return Boolean(this.#closed); }
 
   close(error = new Error('Codex 连接已关闭。')) {
-    if (this.#closed) return;
+    if (this.#closed) return this.exited;
     this.#closed = error;
     for (const p of this.#pending.values()) {
       clearTimeout(p.timer);
@@ -78,6 +79,7 @@ export class AppServer {
     this.#active?.reject(error);
     this.#child.stdin.destroy();
     this.#child.kill();
+    return this.exited;
   }
 
   #write(message) {

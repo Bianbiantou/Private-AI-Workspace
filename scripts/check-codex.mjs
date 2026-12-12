@@ -28,7 +28,7 @@ try {
       console.log(i ? 'thread/resume' : 'thread/start', model, result.status, 'deltas:', deltas);
       if (result.status !== 'completed' || result.reply.trim() !== code) throw new Error('实际推理或上下文校验失败。');
       if (!i) {
-        client.close();
+        await client.close();
         client = await AppServer.connect({cwd});
         const metadata = await client.read(threadId);
         const page = await client.turns(metadata.id);
@@ -41,6 +41,6 @@ try {
     console.log('跨进程续聊校验通过。');
   }
 } finally {
-  client?.close();
+  await client?.close();
   try { rmdirSync(cwd); } catch { /* Keep any files created by the CLI. */ }
 }

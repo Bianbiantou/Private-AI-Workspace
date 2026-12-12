@@ -6,7 +6,8 @@ import {createHash,randomBytes,timingSafeEqual} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {Store} from './store.mjs';
 import {NativeBridge} from './native.mjs';
-import {ChatService,models} from './service.mjs';
+import {ChatService} from './service.mjs';
+import {LocalService} from './local-service.mjs';
 import {Events,sendWebhook} from './webhook.mjs';
 import {makeMcp} from './mcp.mjs';
 import {Tunnel} from './tunnel.mjs';
@@ -14,27 +15,42 @@ import {notificationSettings,saveNotificationSettings} from './preferences.mjs';
 import {fileType} from './assets.mjs';
 
 const root=import.meta.dirname;
+const direct = process.argv.includes('--app-server');
 const configPath=path.join(root,'config.json');
-if(!fs.existsSync(configPath))throw new Error('请先把 config.example.json 复制为 config.json。');
-const config=JSON.parse(fs.readFileSync(configPath,'utf8').replace(/^\uFEFF/,''));
-// 先独占监听端口，再打开记录库，避免重复启动误改运行中请求的状态。
-const app=http.createServer(),mcpServer=http.createServer();
-await Promise.all([[app,config.port],[mcpServer,config.mcpPort]].map(([server,port])=>new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);})));
-const data=path.join(root,'data');
-const store=new Store(data),native=new NativeBridge(config),service=new ChatService(store,native,config);
-function crypt(mode,text) {
-  const r=spawnSync('python',[path.join(root,'protect.py'),mode],{input:text,encoding:'utf8',windowsHide:true});
-  if(r.status!==0)throw new Error('Windows 凭据加密服务不可用。');return r.stdout;
+if (!direct && !fs.existsSync(configPath)) throw new Error('请先把 config.example.json 复制为 config.json。');
+if (direct) {
+  if (process.getuid?.() === 0) throw new Error('请使用非 root 用户运行工作台。');
+  process.umask(0o077);
 }
-const instanceId=createHash('sha256').update(root.toLowerCase()).digest('hex').slice(0,16);
-const secretsRoot=path.join(process.env.LOCALAPPDATA||os.homedir(),'DotWebWorkbench',instanceId);fs.mkdirSync(secretsRoot,{recursive:true});
-const tokenPath=path.join(secretsRoot,'mcp-token.dpapi');
-if(!fs.existsSync(tokenPath))fs.writeFileSync(tokenPath,crypt('seal',randomBytes(32).toString('hex')),{flag:'wx'});
-const token=crypt('unseal',fs.readFileSync(tokenPath,'utf8'));
-const tunnel=new Tunnel(config,{secretsRoot,crypt,token});
-const events=new Events(store,{seal:s=>crypt('seal',JSON.stringify(s)),unseal:s=>JSON.parse(crypt('unseal',s)),send:(...args)=>sendWebhook(...args,{proxy:config.tunnel?.proxy||''})});
-const mcp=makeMcp(service,events),csrf=randomBytes(24).toString('hex');
-const equal=(a,b)=>typeof a==='string'&&a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
+const config = direct ? {port: Number(process.env.PAW_PORT || 4310)} :
+  JSON.parse(fs.readFileSync(configPath,'utf8').replace(/^\uFEFF/,''));
+if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) throw new Error('网页端口无效。');
+// 先独占监听端口，再打开记录库，避免重复启动误改运行中请求的状态。
+const app=http.createServer(), mcpServer=direct ? null : http.createServer();
+const listeners = [[app,config.port]];
+if (mcpServer) listeners.push([mcpServer,config.mcpPort]);
+await Promise.all(listeners.map(([server,port])=>new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);})));
+const data=path.join(root,'data',direct ? 'app-server' : '');
+const store=new Store(data);
+const service=direct ? new LocalService(store,config) : new ChatService(store,new NativeBridge(config),config);
+const csrf=randomBytes(24).toString('hex');
+const {token,tunnel,events,mcp}=direct ? {} : setupDot();
+
+function setupDot() {
+  function crypt(mode,text) {
+    const r=spawnSync('python',[path.join(root,'protect.py'),mode],{input:text,encoding:'utf8',windowsHide:true});
+    if(r.status!==0)throw new Error('Windows 凭据加密服务不可用。');return r.stdout;
+  }
+  const instanceId=createHash('sha256').update(root.toLowerCase()).digest('hex').slice(0,16);
+  const secretsRoot=path.join(process.env.LOCALAPPDATA||os.homedir(),'DotWebWorkbench',instanceId);fs.mkdirSync(secretsRoot,{recursive:true});
+  const tokenPath=path.join(secretsRoot,'mcp-token.dpapi');
+  if(!fs.existsSync(tokenPath))fs.writeFileSync(tokenPath,crypt('seal',randomBytes(32).toString('hex')),{flag:'wx'});
+  const token=crypt('unseal',fs.readFileSync(tokenPath,'utf8'));
+  const tunnel=new Tunnel(config,{secretsRoot,crypt,token});
+  const events=new Events(store,{seal:s=>crypt('seal',JSON.stringify(s)),unseal:s=>JSON.parse(crypt('unseal',s)),send:(...args)=>sendWebhook(...args,{proxy:config.tunnel?.proxy||''})});
+  return {token,tunnel,events,mcp:makeMcp(service,events)};
+}
+const equal=(a,b)=>typeof a==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 const json=(res,status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));};
 async function body(req,max=1048576) {const chunks=[];let n=0;for await(const c of req){n+=c.length;if(n>max)throw new Error('请求内容超过大小限制。');chunks.push(c);}return Buffer.concat(chunks);}
 function localHost(req,port) {return [`127.0.0.1:${port}`,`localhost:${port}`].includes(req.headers.host);}
@@ -47,7 +63,10 @@ app.on('request',async(req,res)=>{
     if(req.headers.origin && ![`http://127.0.0.1:${config.port}`,`http://localhost:${config.port}`].includes(req.headers.origin))return json(res,403,{error:'来源不受信任。'});
     if(req.method==='POST'&&!equal(req.headers['x-dialog-csrf'],csrf))return json(res,403,{error:'请刷新页面后重试。'});
     const url=new URL(req.url,`http://127.0.0.1:${config.port}`);
-    if(req.method==='GET'&&url.pathname==='/api/state')return json(res,200,{csrf,project:config.projectName,connection:service.connection,dot:events.status(),tunnel:tunnel.status(),models:models(),notification:notificationSettings(store,config),defaultEmail:notificationSettings(store,config).email,emails:store.setting('emails')||(config.defaultEmail?[config.defaultEmail]:[]),conversations:store.conversations(),pending:store.active().length});
+    if(req.method==='GET'&&url.pathname==='/api/state')return json(res,200,{csrf,direct,project:config.projectName,connection:service.connection,dot:events?.status(),tunnel:tunnel?.status(),models:service.modelList,notification:notificationSettings(store,config),defaultEmail:notificationSettings(store,config).email,emails:store.setting('emails')||(config.defaultEmail?[config.defaultEmail]:[]),conversations:store.conversations(),pending:store.active().length});
+    if (direct && ['/api/notification-settings','/api/questions/','/api/tunnel/','/api/diagnostics'].some(p => url.pathname.startsWith(p))) {
+      return json(res,404,{error:'直连模式未启用此功能。'});
+    }
     if(req.method==='POST'&&url.pathname==='/api/notification-settings')return json(res,200,saveNotificationSettings(store,config,JSON.parse(await body(req))));
     if(req.method==='POST'&&url.pathname==='/api/questions/create'){const p=JSON.parse(await body(req));return json(res,200,service.questions.create(p.requestId,p.questions));}
     if(req.method==='GET'&&url.pathname==='/api/questions/get'){const q=service.questions.get(url.searchParams.get('id'));return json(res,q?200:404,q||{error:'问题不存在。'});}
@@ -72,10 +91,12 @@ app.on('request',async(req,res)=>{
       res.writeHead(200,{'Content-Type':inline?mime:'application/octet-stream','Content-Disposition':(inline?'inline':'attachment')+"; filename*=UTF-8''"+encodeURIComponent(f.name),'Content-Length':f.size});fs.createReadStream(f.path).pipe(res);return;
     }
     if(req.method==='POST'&&url.pathname==='/api/requests'){
-      const r=service.submit(JSON.parse(await body(req)));json(res,201,publicRequest(r));void events.tick().catch(()=>{});return;
+      const r=service.submit(JSON.parse(await body(req)));json(res,201,publicRequest(r));void (direct ? service : events).tick().catch(()=>{});return;
     }
     if(req.method==='POST'&&url.pathname==='/api/cancel'){
-      const p=JSON.parse(await body(req)),r=store.request(p.id);if(!r||r.status!=='pending')throw new Error('仅能取消尚未被 Dot 接收的请求。');
+      const p=JSON.parse(await body(req));
+      if (direct) { await service.cancel(p.id); return json(res,200,{ok:true}); }
+      const r=store.request(p.id);if(!r||r.status!=='pending')throw new Error('仅能取消尚未被 Dot 接收的请求。');
       store.update(r.id,{status:'cancelled'});return json(res,200,{ok:true});
     }
     if(req.method==='POST'&&url.pathname==='/api/reconcile'){
@@ -97,7 +118,7 @@ app.on('request',async(req,res)=>{
     json(res,404,{error:'页面或接口不存在。'});
   }catch(e){if(!res.headersSent)json(res,400,{error:e.message});else res.destroy();}
 });
-mcpServer.on('request',async(req,res)=>{
+mcpServer?.on('request',async(req,res)=>{
   try{
     if(!localHost(req,config.mcpPort)||req.headers.origin)return json(res,403,{error:'访问来源无效。'});
     if(!equal(req.headers.authorization,'Bearer '+token))return json(res,401,{error:'需要专用连接凭据。'});
@@ -112,10 +133,10 @@ mcpServer.on('request',async(req,res)=>{
     if(response.body)for await(const c of response.body)res.write(c);res.end();
   }catch{if(!res.headersSent)json(res,500,{error:'MCP 请求失败。'});else res.destroy();}
 });
-console.log(`Dot 网页工作台：http://127.0.0.1:${config.port}`);
-tunnel.start();
+console.log(`${direct ? 'Private AI Workspace' : 'Dot 网页工作台'}：http://127.0.0.1:${config.port}`);
+tunnel?.start();
 void service.refresh().catch(()=>{});
-const tick=setInterval(()=>{void service.tick().catch(()=>{});void events.tick().catch(()=>{});},5000);
+const tick=setInterval(()=>{void service.tick().catch(()=>{});void events?.tick().catch(()=>{});},5000);
 const refresh=setInterval(()=>void service.refresh().catch(()=>{}),120000);
-function close(){tunnel.stop();clearInterval(tick);clearInterval(refresh);app.close();mcpServer.close();setTimeout(()=>process.exit(),1500).unref();}
+function close(){service.close?.();tunnel?.stop();clearInterval(tick);clearInterval(refresh);app.close();mcpServer?.close();setTimeout(()=>process.exit(),1500).unref();}
 process.on('SIGINT',close);process.on('SIGTERM',close);

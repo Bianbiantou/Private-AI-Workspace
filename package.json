@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
+    "start:local": "node server.mjs --app-server",
     "check:codex": "node scripts/check-codex.mjs",
     "test": "node build.mjs && node --test tests/*.test.mjs",
     "build": "node build.mjs"

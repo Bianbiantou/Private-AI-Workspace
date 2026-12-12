@@ -19,6 +19,7 @@ export function matchingTurn(turns, request) {
   return turns.find(t=>t.id === request.turn_id || t.items?.some(i=>(i.type==='userMessage'||(i.type==='functionCallOutput'&&['create_thread','send_message_to_thread'].includes(i.name))) && JSON.stringify(i).includes(marker(request.id))));
 }
 export class ChatService {
+  get modelList() { return models(); }
   constructor(store, native, config) { this.store=store; this.native=native; this.config=config; this.questions=new Questions(store); this.busy=new Set(); this.connection={ok:false,error:'正在连接客户端'}; }
   async refresh() {
     if (this.refreshing) return this.refreshing;
@@ -53,7 +54,7 @@ export class ChatService {
     const notify=body.notify===true&&settings.enabled;
     if(notify&&(!settings.email||email!==settings.email))throw new Error('通知邮箱已更新，请刷新页面后发送。');
     if(typeof text!=='string'||text.length>100000||(!text.trim()&&!attachmentIds.length)) throw new Error('请输入消息或添加附件，文字上限为 10 万字符。');
-    const selected=models().find(m=>m.id===model);
+    const selected=this.modelList.find(m=>m.id===model);
     if(!selected?.efforts.includes(effort)) throw new Error('模型不支持所选推理强度。');
     if(typeof email!=='string'||(email&&!/^[^\s@<>\r\n]+@[^\s@<>\r\n]+\.[^\s@<>\r\n]+$/.test(email))||email.length>254) throw new Error('通知邮箱格式不正确。');
     if(!Array.isArray(attachmentIds)||attachmentIds.length>12||new Set(attachmentIds).size!==attachmentIds.length) throw new Error('最多上传 12 个不同附件。');
