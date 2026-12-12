@@ -40,6 +40,9 @@ try {
     }
     console.log('跨进程续聊校验通过。');
   }
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
 } finally {
   await client?.close();
   try { rmdirSync(cwd); } catch { /* Keep any files created by the CLI. */ }

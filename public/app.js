@@ -131,7 +131,8 @@ document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='k'){
 document.addEventListener('dragover',e=>{e.preventDefault();document.body.classList.add('dragging');});document.addEventListener('dragleave',e=>{if(!e.relatedTarget)document.body.classList.remove('dragging');});document.addEventListener('drop',e=>{e.preventDefault();document.body.classList.remove('dragging');addFiles([...e.dataTransfer.files]);});
 window.addEventListener('beforeunload',saveDraft);
 $('#notify').checked=false;$('#email').disabled=false;
-await refresh().then(async()=>{const previous=state.data.conversations.find(c=>c.id===localStorage.getItem('current')&&c.scope===state.scope);if(previous)await choose(previous,false);else loadDraft();}).catch(e=>toast(e.message));async function poll(){
+await refresh().then(async()=>{const previous=state.data.conversations.find(c=>c.id===localStorage.getItem('current')&&c.scope===state.scope);if(previous)await choose(previous,false);else loadDraft();}).catch(e=>toast(e.message));
+async function poll(){
   try { await refresh(); } catch {}
   setTimeout(poll, state.data?.direct && state.data.pending ? 1200 : 5000);
 }

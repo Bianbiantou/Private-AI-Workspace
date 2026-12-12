@@ -28,7 +28,11 @@ export class LocalService extends ChatService {
       try {
         if (!this.client || this.client.closed) this.client = await this.connect({cwd: this.root});
         if (this.stopping) return this.client.close();
-        if (!await this.client.account()) throw new Error('请在服务器上运行 codex login 并刷新。');
+        if (!await this.client.account()) {
+          // The CLI may sign in separately after this process started.
+          await this.client.close();
+          throw new Error('请在服务器上运行 codex login 并刷新。');
+        }
         this.catalog = await this.client.models();
         if (!this.catalog.length) throw new Error('Codex 暂未返回可用模型。');
         this.connection = {ok: true, checkedAt: new Date().toISOString()};
@@ -99,8 +103,8 @@ export class LocalService extends ChatService {
       }
       const thread = await this.client.thread({cwd, threadId: c.remote_id, model, writable: true});
       if (fs.realpathSync(thread.cwd) !== cwd || thread.status.type === 'active') throw new Error('对话目录或状态异常。');
-      if (!c.remote_id) this.store.link(c.id, thread.id);
       if (this.stopping || this.store.request(r.id).status !== 'pending') return;
+      if (!c.remote_id) this.store.link(c.id, thread.id);
       this.store.update(r.id, {status: 'sending'});
       attempted = true;
       const result = await this.client.run({
@@ -164,7 +168,7 @@ export class LocalService extends ChatService {
         try { await this.reconcile(r.id); } catch (e) { this.store.update(r.id, {error: e.message}); }
       }
       const next = this.store.active().find(r => r.status === 'pending');
-      if (next && !this.stopping) await this.execute(next);
+      if (next && !this.stopping && !this.client.closed) await this.execute(next);
     } finally {
       this.ticking = false;
     }

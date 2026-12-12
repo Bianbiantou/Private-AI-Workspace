@@ -58,6 +58,32 @@ test('直连拒绝项目对话、邮件与被改动的附件', async t => {
   assert.equal(store.conversation(c.id).remote_id, null);
 });
 
+test('取消正在创建对话的任务，不保存空线程或派发消息', async t => {
+  const {store, service, submit, c} = await fixture(t);
+  const r = submit();
+  const thread = service.client.thread.bind(service.client);
+  service.client.thread = async options => {
+    await service.cancel(r.id);
+    return thread(options);
+  };
+  await service.tick();
+  assert.equal(store.request(r.id).status, 'cancelled');
+  assert.equal(store.conversation(c.id).remote_id, null);
+});
+
+test('未登录时清空模型列表，外部 CLI 登录后刷新会新建连接', async t => {
+  const {service} = await fixture(t);
+  const previous = service.client;
+  previous.account = async () => null;
+  await assert.rejects(service.refresh(), /codex login/);
+  assert.equal(previous.closed, true);
+  assert.deepEqual(service.modelList, []);
+  await service.refresh();
+  assert.notEqual(previous, service.client);
+  assert.equal(service.connection.ok, true);
+  assert.equal(service.modelList.length, 1);
+});
+
 test('排队时可取消，运行中等待 App Server 确认中断', async t => {
   const {store, service, submit} = await fixture(t, 'wait');
   const first = submit();
