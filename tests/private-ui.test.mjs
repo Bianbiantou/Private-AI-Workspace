@@ -13,6 +13,7 @@ test('账号安全页从真实接口补发恢复码，校验旧码、关闭提�
   const root = mkdtempSync(join(tmpdir(),'paw-security-'));
   let time = Date.UTC(2026,0,1);
   const app = createPrivateServer({data:root, now:() => time,runner:{status:{ready:false,message:'等待检查'}},
+    connect:async () => { throw new Error('Codex 未连接'); },
     tailnetOrigin:'https://demo.example.ts.net'});
   const {accounts} = app;
   const password = randomBytes(20).toString('hex');
@@ -45,7 +46,7 @@ test('账号安全页从真实接口补发恢复码，校验旧码、关闭提�
   const $ = id => document.getElementById(id);
   const calls = [];
   globalThis.fetch = (path,options={}) => {
-    assert.match(path,/^\/api\/(me|jobs|sessions|recovery-codes)$/);
+    assert.match(path,/^\/api\/(me|chats|sessions|recovery-codes)$/);
     calls.push(path);
     const call = originalFetch(url+path,{...options,headers:{origin:url,cookie,...options.headers}});
     pending.add(call);
@@ -54,6 +55,9 @@ test('账号安全页从真实接口补发恢复码，校验旧码、关闭提�
   $('modal').showModal = function () { this.open=true; };
   $('modal').close = function () { this.open=false; this.onclose(); };
   await import('../public/private.js');
+  assert.deepEqual(calls,['/api/me','/api/chats']);
+  assert.equal($('chat-health').textContent,'未连接');
+  assert.equal($('chat-send').disabled,true);
   await document.querySelector('[data-view="security"]').onclick();
   assert.equal($('sessions').children.length,2);
   let pixels=0;
@@ -96,6 +100,6 @@ test('账号安全页从真实接口补发恢复码，校验旧码、关闭提�
   assert.equal($('backup-codes'),null);
   assert.equal(document.body.textContent.includes(replacement),false);
   assert.equal(window.localStorage.length + window.sessionStorage.length,0);
-  await $('refresh').onclick();
+  await document.querySelector('[data-view="security"]').onclick();
   assert.equal($('sessions').children.length,1);
 });

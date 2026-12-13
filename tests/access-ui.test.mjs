@@ -72,7 +72,8 @@ test('首次注册界面本地绘制二维码，验证后只呈现一次恢复�
   assert.equal($('backup-codes').children.length,8);
   assert.deepEqual(routes,['/api/setup','/api/enroll','/api/confirm']);
   const privatePage = await (await fetchRaw(url,{headers:{cookie}})).text();
-  assert.match(privatePage,/文件任务/);
+  assert.match(privatePage,/data-view="chat" aria-current="page"/);
+  assert.doesNotMatch(privatePage,/文件任务/);
   assert.doesNotMatch(privatePage,/初始化码/);
   assert.equal(window.localStorage.length + window.sessionStorage.length,0);
   assert.equal(window.dispatchEvent(new window.Event('beforeunload',{cancelable:true})),false);

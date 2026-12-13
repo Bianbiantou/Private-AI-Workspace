@@ -92,7 +92,7 @@ trap 'exit 130' HUP INT TERM
 if ((${#services[@]})); then systemctl --user stop "${services[@]}"; fi
 git merge --ff-only --quiet "$tip"
 [[ $(git rev-parse HEAD) == "$tip" ]]
-node --no-warnings --test tests/appearance.test.mjs tests/chat-ui.test.mjs tests/file-search.test.mjs \
+node --no-warnings --test tests/appearance.test.mjs tests/chat-ui.test.mjs tests/account-home.test.mjs \
   tests/access-ui.test.mjs tests/private-ui.test.mjs tests/pwa.test.mjs \
   tests/app-server.test.mjs tests/member-chat.test.mjs tests/member-chat-ui.test.mjs
 if ((${#services[@]})); then systemctl --user start "${services[@]}"; fi

@@ -133,7 +133,13 @@ test('可写对话会保留命令执行的回复并沿用上下文，额度用�
   const owner = client(base), member = client(base);
   await owner.enroll('admin', app.accounts.setup().code);
   const user = await member.enroll('member', (await (await owner.post('admin/invite')).json()).code);
-  assert.equal((await owner.post('admin/limits', {userId:user.id, daily:20, queue:2, chat:2})).status, 200);
+  assert.equal((await owner.post('admin/limits', {userId:user.id, daily:17, queue:3, chat:5})).status, 200);
+  assert.equal((await owner.post('admin/limits', {userId:user.id, chat:2})).status, 200);
+  const board = await (await owner.get('admin/dashboard')).json();
+  const updated = board.users.find(item => item.id === user.id);
+  assert.equal(updated.chat.daily,2);
+  assert.equal(updated.quota.daily,17);
+  assert.equal(updated.quota.queue,3);
   const created = await (await member.post('chats', {})).json();
   assert.equal((await member.post('chats/send', {id:randomUUID(), conversationId:created.id, text:'请 TOOL', model:'gpt-test', effort:'medium'})).status, 201);
   await app.chat.idle();

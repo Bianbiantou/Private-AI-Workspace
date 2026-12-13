@@ -18,15 +18,15 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
     delete globalThis.window;
     delete globalThis.document;
   });
-  const quota = {daily:40,today:1,queue:2,storage:0,storageLimit:100};
+  const quota = {daily:40,today:1,queue:2};
   const model = {id:'example',name:'测试模型',efforts:['low','high'],defaultEffort:'high'};
   const conversations = [{id:'old',title:'旧对话'}];
   const writes = [];
   globalThis.fetch = async (url, options={}) => {
     const body = options.body && JSON.parse(options.body);
     if (body) writes.push({url,body});
-    if (url === '/api/me') return Response.json({username:'guest',sessionId:'s',csrf:'token',role:'member',runner:{ready:true}});
-    if (url === '/api/jobs') return Response.json({quota,rows:[]});
+    if (url === '/api/me') return Response.json({username:'guest',sessionId:'s',csrf:'token',role:'member'});
+    if (url === '/api/sessions') return Response.json([]);
     if (url === '/api/chats' && !body) return Response.json({quota,conversations,connection:{ok:true},models:[model]});
     if (url === '/api/chats') {
       conversations.unshift({id:'new',title:'新的提问'});
@@ -44,8 +44,9 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
   const key = (element,key,options={}) => element.dispatchEvent(new window.KeyboardEvent('keydown',
     {key,bubbles:true,cancelable:true,...options}));
   await import('../public/private.js');
-  await $('[data-view=chat]').onclick();
-  assert.ok($('#workspace-links [data-view=files]'));
+  assert.equal($('#chat').hidden,false);
+  assert.ok($('#workspace-links [data-view=security]'));
+  assert.equal($('#workspace-links [data-view=files]'),null);
   assert.ok($('#admin-tab').hidden);
   const input = $('#chat-input');
   assert.ok($('#chat-send').disabled);
@@ -91,8 +92,11 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
   assert.equal($('#chat-effort').value,'low');
   assert.equal(window.localStorage.length + window.sessionStorage.length,0);
   $('#menu').click();
-  await $('[data-view=files]').onclick();
-  assert.equal($('#files').hidden,false);
+  await $('[data-view=security]').onclick();
+  assert.equal($('#security').hidden,false);
   assert.ok($('.bar-inner [data-view=chat]'));
   assert.ok($('.bar-inner #logout'));
+  await $('[data-view=chat]').onclick();
+  assert.equal(input.value,'另一份草稿');
+  assert.ok($('#account-tools #logout'));
 });

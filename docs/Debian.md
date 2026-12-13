@@ -1,6 +1,6 @@
 # Private AI Workspace · Debian 使用说明与验收记录
 
-本文介绍仅供本人使用的直连模式。在 Debian 和 Windows 上通过标准输入输出启动 Codex App Server。原来的 Windows Dot 模式仍可使用，两者分别存储历史记录。需要独立登录、成员管理和离线文件任务时，请看[账号版](Accounts.md)。
+本文介绍仅供本人使用的直连模式。在 Debian 和 Windows 上通过标准输入输出启动 Codex App Server。原来的 Windows Dot 模式仍可使用，两者分别存储历史记录。需要独立登录、成员管理和成员对话时，请看[账号版](Accounts.md)。
 
 ## 已经装好工具的主机
 

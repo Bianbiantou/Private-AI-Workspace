@@ -274,7 +274,9 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
         check(!jobs.admin().tasks.some(task => task.status === 'running'), '请等待正在处理的任务结束。', 409);
         return json(res,await probe());
       } else if (owner && path === '/api/admin/limits') {
-        accounts.limits(body.userId,body.daily,body.queue);
+        const hasFileLimits = body.daily !== undefined || body.queue !== undefined;
+        check(hasFileLimits || body.chat !== undefined, '请指定要更新的额度。');
+        if (hasFileLimits) accounts.limits(body.userId,body.daily,body.queue);
         if (body.chat !== undefined) chat.limit(body.userId, body.chat);
       } else if (owner && path === '/api/admin/disable') {
         accounts.disable(body.userId,body.disabled);

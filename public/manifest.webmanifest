@@ -1,9 +1,9 @@
 {
   "id": "/",
-  "name": "PAW 私人文件工作台",
+  "name": "PAW 私人 AI 工作台",
   "short_name": "PAW",
   "lang": "zh-CN",
-  "description": "在自己的服务器上离线处理表格和文档。",
+  "description": "与 Codex 对话，在电脑和手机上继续你的工作。",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
