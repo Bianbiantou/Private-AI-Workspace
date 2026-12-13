@@ -1,10 +1,11 @@
 import http from 'node:http';
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Accounts, check, RequestError, same, sessionLifetime} from './identity.mjs';
 import {Jobs, validId} from './jobs.mjs';
 import {DockerRunner, maxInput} from './sandbox.mjs';
+import {MemberChat} from './member-chat.mjs';
 import {checkServe, validateOrigin} from './tailnet.mjs';
 
 const root = import.meta.dirname;
@@ -14,7 +15,8 @@ const files = new Map([
   ['/accounts.css','text/css'], ['/access.js','text/javascript'],
   ['/qr.js','text/javascript'], ['/private.js','text/javascript'], ['/mark.svg','image/svg+xml'],
   ['/recovery.js','text/javascript'], ['/pwa.js','text/javascript'], ['/paw-worker.js','text/javascript'],
-  ['/manifest.webmanifest','application/manifest+json'], ['/touch-icon.png','image/png'],
+  ['/manifest.webmanifest','application/manifest+json'], ['/rich.css','text/css'], ['/rich.js','text/javascript'],
+  ['/touch-icon.png','image/png'],
   ['/icon-192.png','image/png'], ['/icon-512.png','image/png'], ['/maskable-512.png','image/png']
 ]);
 const authRoutes = new Set(['/api/login','/api/enroll','/api/confirm','/api/recover']);
@@ -31,7 +33,7 @@ function headers(res) {
   res.setHeader('Cross-Origin-Resource-Policy','same-origin');
   res.setHeader('Cross-Origin-Opener-Policy','same-origin');
   res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
-  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
 }
 
 function getCookie(req, name) {
@@ -57,16 +59,16 @@ async function read(req, limit) {
   check(length === size, '请求不完整。');
   return Buffer.concat(chunks);
 }
-async function payload(req) {
+async function payload(req, limit = 8192) {
   check(req.headers['content-type']?.split(';')[0] === 'application/json', '请求类型无效。', 415);
-  const input = await read(req, 8192);
+  const input = await read(req, limit);
   let body;
   try { body = JSON.parse(input.toString('utf8')); } catch {}
   check(body && typeof body === 'object' && !Array.isArray(body), '无效的请求数据。');
   return body;
 }
 
-export function createPrivateServer({data = join(root,'data','private'), runner = new DockerRunner(), now = Date.now, tailnetOrigin = ''} = {}) {
+export function createPrivateServer({data = join(root,'data','private'), runner = new DockerRunner(), now = Date.now, tailnetOrigin = '', connect} = {}) {
   if (tailnetOrigin) validateOrigin(tailnetOrigin);
   const accounts = new Accounts(data,{now});
   const listeners = new Set();
@@ -94,6 +96,7 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
     }
   };
   const jobs = new Jobs(data,{accounts,runner,changed:notify,now});
+  const chat = new MemberChat(data,{accounts,changed:notify,now,...(connect && {connect})});
   let closing = false;
   const probe = async () => {
     const status = await runner.check();
@@ -131,9 +134,17 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
       check(req.url.startsWith('/') && !req.url.startsWith('//'), '请求路径无效。');
       const url = new URL(req.url, origin);
       const path = url.pathname;
+      if (req.method === 'GET' && /^\/fonts\/[A-Za-z0-9_-]+\.(?:woff2?|ttf)$/.test(path)) {
+        const font = join(root, 'public', path);
+        if (!existsSync(font)) missing();
+        const type = path.endsWith('.woff2') ? 'font/woff2' : path.endsWith('.woff') ? 'font/woff' : 'font/ttf';
+        res.setHeader('Content-Type', type);
+        return res.end(readFileSync(font));
+      }
       if (req.method === 'GET' && (path === '/' || files.has(path))) {
         const page = accounts.session(secret) ? 'private.html' : 'access.html';
         const file = path === '/' ? page : path.slice(1);
+        if (path !== '/' && !existsSync(join(root, 'public', file))) missing();
         const type = files.get(path) || 'text/html';
         res.setHeader('Content-Type',type + (type === 'image/png' ? '' : '; charset=utf-8'));
         return res.end(readFileSync(join(root,'public',file)));
@@ -182,7 +193,18 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
         // Detect an account change in another tab before rendering any workspace content.
         check(same(session.sessionId, req.headers['x-paw-session']), expired, 401);
         if (path === '/api/sessions') return json(res, accounts.sessions(session.id));
-        if (path === '/api/admin/dashboard') return json(res, jobs.admin());
+        if (path === '/api/admin/dashboard') {
+          const board = jobs.admin();
+          board.users = board.users.map(user => ({...user, chat: chat.quota(user)}));
+          board.chats = chat.recent();
+          return json(res, board);
+        }
+        if (path === '/api/chats') return json(res, await chat.overview(session));
+        if (path.startsWith('/api/chats/')) {
+          const id = path.slice('/api/chats/'.length);
+          if (!validId(id)) missing();
+          return json(res, chat.history(session, id));
+        }
         if (path === '/api/jobs') return json(res,jobs.list(session,url.searchParams.get('before')));
         if (path.startsWith('/api/jobs/')) return json(res,jobs.detail(session.id,path.slice('/api/jobs/'.length)));
         missing();
@@ -202,8 +224,16 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
           return json(res,job,201);
         } finally { uploads.delete(session.id); }
       }
-      const body = await payload(req);
+      const body = await payload(req, path === '/api/chats/send' ? 65536 : 8192);
       requireSession(secret);
+      if (path === '/api/chats') return json(res, chat.create(requireSession(secret)), 201);
+      if (path === '/api/chats/send') return json(res, await chat.send(requireSession(secret), body), 201);
+      if (path === '/api/chats/cancel') {
+        check(validId(body.id), '记录编号无效。');
+        chat.cancel(session.id, body.id);
+        notify(session.id);
+        return json(res, {ok: true});
+      }
       // Keep filenames out of URLs and logs. Searching never notifies other clients.
       if (path === '/api/jobs/search') {
         check(same(session.sessionId,req.headers['x-paw-session']),expired,401);
@@ -212,7 +242,7 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
       if (['/api/revoke','/api/cancel','/api/remove','/api/admin/revoke-invite','/api/admin/cancel'].includes(path)) {
         check(validId(body.id),'记录编号无效。');
       }
-      if (['/api/admin/limits','/api/admin/disable','/api/admin/revoke','/api/admin/cancel'].includes(path)) {
+      if (['/api/admin/limits','/api/admin/disable','/api/admin/revoke','/api/admin/cancel','/api/admin/chat-cancel'].includes(path)) {
         check(validId(body.userId),'账号编号无效。');
       }
       if (path === '/api/logout') {
@@ -244,9 +274,16 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
         return json(res,await probe());
       } else if (owner && path === '/api/admin/limits') {
         accounts.limits(body.userId,body.daily,body.queue);
+        if (body.chat !== undefined) chat.limit(body.userId, body.chat);
       } else if (owner && path === '/api/admin/disable') {
         accounts.disable(body.userId,body.disabled);
-        if (body.disabled) jobs.disable(body.userId);
+        if (body.disabled) {
+          jobs.disable(body.userId);
+          chat.disable(body.userId);
+        }
+      } else if (owner && path === '/api/admin/chat-cancel') {
+        check(validId(body.id), '记录编号无效。');
+        chat.cancel(body.userId, body.id);
       } else if (owner && path === '/api/admin/revoke') {
         check(validId(body.userId) && body.userId !== session.id, '请选择其他账号。');
         accounts.revokeAll(body.userId);
@@ -274,10 +311,11 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
       return stopped;
     }));
     await jobs.close();
+    await chat.close();
     await done;
     accounts.close();
   }
-  return {app,tailnet,accounts,jobs,probe,close};
+  return {app,tailnet,accounts,jobs,chat,probe,close};
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

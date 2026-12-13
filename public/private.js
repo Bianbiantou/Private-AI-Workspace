@@ -8,6 +8,7 @@ const tools = {
   checksum:{name:'文件校验',accept:'',hint:'计算文件的 SHA-256 校验值，方便核对两份文件是否完全相同。'}
 };
 const states = {queued:'排队中',running:'处理中',completed:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
+const efforts = {low:'低',medium:'中',high:'高',xhigh:'很高',max:'最高',ultra:'极高'};
 const active = job => ['running','queued'].includes(job.status);
 const dates = new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
 const date = ms => dates.format(new Date(ms));
@@ -36,7 +37,8 @@ function badge(status) { return el('span',states[status], 'badge ' + status); }
 const state = {
   me:null, view:'files', file:null, sending:false, transfer:null, disconnected:false, taskId:null, quota:null, page:0,
   cursors:[''], more:null, revision:0, events:null, expired:false, detail:null,
-  query:'', filter:'all', listKey:null, detailRevision:0, detailKey:null
+  query:'', filter:'all', listKey:null, detailRevision:0, detailKey:null,
+  chatId:null, chatQuery:'', chatKey:'', chatModels:'', chatSending:false
 };
 let messageTimeout, refreshTimeout, searchTimeout, clearRecovery;
 function toast(message) {
@@ -286,10 +288,13 @@ $('job-filter').onchange = filterJobs;
 $('clear-search').onclick = () => { resetSearch(); $('job-search').focus(); return refresh(); };
 document.addEventListener('keydown',event => {
   if (event.isComposing || (!event.ctrlKey && !event.metaKey) || event.key.toLowerCase() !== 'k' ||
-      state.view !== 'files' || $('files').hidden || document.querySelector('dialog[open]')) return;
+      document.querySelector('dialog[open]')) return;
+  const search = state.view === 'files' && !$('files').hidden ? $('job-search') :
+    state.view === 'chat' && !$('chat').hidden ? $('chat-search') : null;
+  if (!search) return;
   event.preventDefault();
-  $('job-search').focus();
-  $('job-search').select();
+  search.focus();
+  search.select();
 });
 function listJobs({rows,quota,more}) {
   setMeters(quota);
@@ -419,12 +424,13 @@ function memberSettings(user) {
   };
   const daily = field('每日任务上限（1 至 500）',user.daily_limit,500);
   const queue = field('未结束任务上限（1 至 10）',user.queue_limit,10);
+  const chatDaily = field('每日对话上限（1 至 500）',user.chat.daily,500);
   const save = el('button','保存额度','primary');
   form.append(save);
   form.onsubmit = event => {
     event.preventDefault();
     void perform(save,async () => {
-      await api('admin/limits',{userId:user.id,daily:daily.valueAsNumber,queue:queue.valueAsNumber});
+      await api('admin/limits',{userId:user.id,daily:daily.valueAsNumber,queue:queue.valueAsNumber,chat:chatDaily.valueAsNumber});
       close();
       toast('额度已更新。');
       await refresh();
@@ -435,7 +441,7 @@ function memberSettings(user) {
   const buttons = el('div','','actions');
   const title = user.disabled ? '启用账号' : '停用账号';
   buttons.append(action(title,() => confirmAction(title,
-    user.disabled ? user.username + ' 将可以重新登录。' : '将撤销 ' + user.username + ' 的登录，取消排队和中断正在处理的任务。',title,
+    user.disabled ? user.username + ' 将可以重新登录。' : '将撤销 ' + user.username + ' 的登录，取消排队并中断正在处理的文件任务和对话。',title,
     () => api('admin/disable',{userId:user.id,disabled:!user.disabled})),'danger compact'));
   if (user.sessions) buttons.append(action('退出全部设备',() => confirmAction('撤销登录','让 ' + user.username + ' 的所有设备立即退出，已提交的任务继续运行。','确认退出',
     () => api('admin/revoke',{userId:user.id}))));
@@ -458,20 +464,21 @@ $('probe').onclick = () => perform($('probe'),async () => {
   toast(result.message);
   await refresh();
 });
-function dashboard({users,tasks,invitations}) {
+function dashboard({users,tasks,invitations,chats}) {
   const names = new Map(users.map(u=>[u.id,u.username]));
   const sum = field => users.reduce((n,u) => n + u.quota[field],0);
+  const chatToday = users.reduce((n,u) => n + u.chat.today,0);
   const stats = [['启用账号',users.filter(u=>!u.disabled).length],['今日任务',sum('today')],
-    ['累计处理时间',sum('elapsed') ? duration(sum('elapsed')) : '0 秒'],['文件占用',size(sum('storage'))]];
+    ['今日对话',chatToday],['累计处理时间',sum('elapsed') ? duration(sum('elapsed')) : '0 秒'],['文件占用',size(sum('storage'))]];
   $('stats').replaceChildren(...stats.map(([title,value]) => {
     const card = el('div',title,'stat');
     card.append(el('strong',value));
     return card;
   }));
   $('members').replaceChildren(...users.map(user => {
-    const q = user.quota;
-    const description = '今日 ' + q.today + ' / ' + q.daily + ' · 待处理 ' + q.pending + ' / ' + q.queue +
-      ' · 累计 ' + q.total + ' 项 · ' + size(q.storage) + ' · ' + user.sessions + ' 个登录';
+    const q = user.quota, c = user.chat;
+    const description = '今日任务 ' + q.today + ' / ' + q.daily + ' · 对话 ' + c.today + ' / ' + c.daily +
+      ' · 待处理 ' + q.pending + ' / ' + q.queue + ' · 累计 ' + q.total + ' 项 · ' + size(q.storage) + ' · ' + user.sessions + ' 个登录';
     return between(label(user.username,description),
       el('span',user.disabled ? '已停用' : user.role === 'owner' ? '管理员' : '成员', 'badge ' + (user.disabled ? 'failed' : 'green')),
       action('管理',() => memberSettings(user)));
@@ -489,6 +496,13 @@ function dashboard({users,tasks,invitations}) {
     return row;
   }));
   if (!tasks.length) $('all-jobs').append(el('p','还没有任务。','subtle'));
+  $('all-chats').replaceChildren(...(chats || []).map(item => {
+    const row = between(label((names.get(item.userId) || '成员') + ' · ' + item.model, date(item.created)), badge(item.status));
+    if (active(item)) row.append(action('停止',() => confirmAction('停止对话','确认停止该成员正在进行的对话？','停止',
+      () => api('admin/chat-cancel',{userId:item.userId,id:item.id}))));
+    return row;
+  }));
+  if (!chats?.length) $('all-chats').append(el('p','还没有对话。','subtle'));
 }
 function sessions(rows) {
   $('security-info').textContent = state.me.username + ' · ' + (state.me.role === 'owner' ? '管理员' : '普通成员');
@@ -562,6 +576,104 @@ $('password-form').onsubmit = async event => {
 };
 $('logout').onclick = () => perform($('logout'),async () => { await api('logout',{}); leave(); });
 
+let markdown;
+async function drawReply(text, status) {
+  if (!text) return el('p', status === 'queued' || status === 'running' ? '正在回复…' : '没有文字回复。','subtle');
+  try {
+    markdown ??= import('./rich.js');
+    const {renderMarkdown} = await markdown;
+    return renderMarkdown(text,{});
+  } catch { return el('pre',text,'plain-reply'); }
+}
+function fillSelect(node, items, current) {
+  node.replaceChildren(...items.map(([value,label]) => {
+    const option = el('option',label);
+    option.value = value;
+    return option;
+  }));
+  node.value = items.some(([value]) => value === current) ? current : (items[0]?.[0] || '');
+}
+function chatEfforts() {
+  const models = state.chatCatalog?.models || [];
+  const model = models.find(item => item.id === $('chat-model').value);
+  fillSelect($('chat-effort'), (model?.efforts || []).map(item => [item, efforts[item] || item]), $('chat-effort').value || model?.defaultEffort);
+}
+function resizeChat() {
+  const input = $('chat-input');
+  input.style.height = 'auto';
+  input.style.height = Math.min(input.scrollHeight, 160) + 'px';
+}
+async function paintChat(overview, detail) {
+  state.chatCatalog = overview;
+  state.chatDetail = detail;
+  const quota = detail?.quota || overview.quota;
+  $('chat-quota').textContent = quota.today + ' / ' + quota.daily;
+  $('chat-progress').max = quota.daily;
+  $('chat-progress').value = Math.min(quota.today, quota.daily);
+  const connected = overview.connection?.ok;
+  $('chat-health').textContent = connected ? 'Codex 已连接' : (overview.connection?.error || 'Codex 未连接');
+  $('chat-health').className = 'badge ' + (connected ? 'green' : 'failed');
+  const catalog = JSON.stringify(overview.models || []);
+  if (catalog !== state.chatModels) {
+    state.chatModels = catalog;
+    fillSelect($('chat-model'), (overview.models || []).map(item => [item.id, item.name]), $('chat-model').value || overview.models?.find(item => item.isDefault)?.id);
+    chatEfforts();
+  }
+  const query = state.chatQuery.trim().toLowerCase();
+  const rows = (overview.conversations || []).filter(item => item.title.toLowerCase().includes(query));
+  $('chat-empty').hidden = rows.length > 0;
+  $('chat-empty').textContent = query ? '没有匹配的对话' : '还没有对话。';
+  $('chat-list').replaceChildren(...rows.map(item => {
+    const button = el('button');
+    button.type = 'button';
+    button.append(el('strong', item.title), el('small', date(item.updated)));
+    if (item.id === state.chatId) button.setAttribute('aria-current','true');
+    button.onclick = () => { state.chatId = item.id; state.chatKey = ''; return refresh(); };
+    return button;
+  }));
+  const conversation = detail?.conversation;
+  $('chat-title').textContent = conversation?.title || (state.chatId ? '对话' : '选择或新建对话');
+  const running = (detail?.messages || []).find(item => active(item));
+  $('chat-stop').hidden = !running;
+  $('chat-stop').onclick = running ? () => perform($('chat-stop'), async () => {
+    await api('chats/cancel',{id:running.id});
+    state.chatKey = '';
+    await refresh();
+  }) : null;
+  $('chat-send').disabled = state.chatSending || !connected;
+  const key = JSON.stringify(detail?.messages || []);
+  if (key === state.chatKey && $('chat-log').childElementCount) return;
+  state.chatKey = key;
+  const log = $('chat-log');
+  const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  log.replaceChildren();
+  if (detail?.truncated) log.append(el('p','只显示最近 200 条消息。','subtle'));
+  for (const message of detail?.messages || []) {
+    const mine = el('article','','chat-bubble user');
+    mine.append(el('div', date(message.created) + ' · ' + message.model + ' · ' + (efforts[message.effort] || message.effort), 'meta'), el('pre', message.text));
+    const reply = el('article','','chat-bubble');
+    reply.append(el('div', states[message.status] + (message.error ? ' · ' + message.error : ''), 'meta'));
+    reply.append(await drawReply(message.reply, message.status));
+    log.append(mine, reply);
+  }
+  if (!detail?.messages?.length) log.append(el('p', state.chatId ? '发送第一条消息。' : '新建一个对话后即可开始。','subtle'));
+  if (nearBottom || !log.dataset.ready) log.scrollTop = log.scrollHeight;
+  log.dataset.ready = '1';
+}
+async function showChat(rev) {
+  const overview = await api('chats');
+  if (state.expired || rev !== state.revision) return;
+  let detail = null;
+  if (state.chatId) {
+    try { detail = await api('chats/' + state.chatId); }
+    catch (error) {
+      if (/不存在/.test(error.message)) state.chatId = null;
+      else throw error;
+    }
+  }
+  if (state.expired || rev !== state.revision) return;
+  await paintChat(overview, detail);
+}
 function navigate(view) {
   if (view === 'admin' && state.me?.role !== 'owner') return;
   if (state.view === view) return refresh();
@@ -608,6 +720,13 @@ async function refresh() {
     $(view).hidden = false;
     const before = state.cursors[state.page];
     const search = view === 'files' && (state.query || state.filter !== 'all');
+    if (view === 'chat') {
+      await showChat(rev);
+      if (state.expired || rev !== state.revision) return;
+      connection(true);
+      $('page-error').textContent = '';
+      return;
+    }
     const path = view === 'security' ? 'sessions' : view === 'admin' ? 'admin/dashboard' :
       search ? 'jobs/search' : 'jobs' + (before ? '?before=' + encodeURIComponent(before) : '');
     const data = await api(path,search ? {before,query:state.query,filter:state.filter} : undefined);
@@ -626,6 +745,53 @@ async function refresh() {
   }
 }
 $('refresh').onclick = () => perform($('refresh'),refresh);
+$('new-chat').onclick = () => perform($('new-chat'), async () => {
+  const created = await api('chats',{});
+  state.chatId = created.id;
+  state.chatKey = '';
+  state.chatQuery = $('chat-search').value = '';
+  if (state.view !== 'chat') return navigate('chat');
+  await refresh();
+  $('chat-input').focus();
+});
+$('chat-search').oninput = () => {
+  state.chatQuery = $('chat-search').value;
+  if (state.chatCatalog) void paintChat(state.chatCatalog, state.chatDetail);
+};
+$('chat-model').onchange = () => { state.chatKey = ''; chatEfforts(); };
+$('chat-input').oninput = resizeChat;
+$('chat-input').onkeydown = event => {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  const coarse = window.matchMedia('(pointer: coarse)').matches;
+  if (coarse && !event.ctrlKey && !event.metaKey) return;
+  event.preventDefault();
+  $('chat-form').requestSubmit();
+};
+$('chat-form').onsubmit = async event => {
+  event.preventDefault();
+  const text = $('chat-input').value;
+  if (!text.trim() || state.chatSending) return;
+  $('chat-error').textContent = '';
+  state.chatSending = true;
+  $('chat-send').disabled = true;
+  try {
+    if (!state.chatId) {
+      const created = await api('chats',{});
+      state.chatId = created.id;
+    }
+    await api('chats/send',{id:crypto.randomUUID(), conversationId:state.chatId, text,
+      model:$('chat-model').value, effort:$('chat-effort').value});
+    $('chat-input').value = '';
+    resizeChat();
+    state.chatKey = '';
+    await refresh();
+  } catch (error) {
+    if (!state.expired) $('chat-error').textContent = error.message;
+  } finally {
+    state.chatSending = false;
+    if (!state.expired) $('chat-send').disabled = !$('chat-health').classList.contains('green');
+  }
+};
 chooseTool();
 await refresh();
 if (typeof EventSource !== 'undefined' && !state.expired) {

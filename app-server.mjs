@@ -38,6 +38,25 @@ export function agentText(items) {
   return (final.length ? final : messages).map(i => i.text).join('\n\n');
 }
 
+// Member chat shares one Codex login. These overrides apply only to that thread.
+export const chatInstruction = '这是受邀请成员的文字对话。只回复文字。不要调用工具，不要读取或修改任何文件，不要执行命令，不要访问网络。';
+export const chatConfig = Object.freeze({
+  mcp_servers: {},
+  tools: Object.freeze({
+    disable_defaults: true,
+    shell: Object.freeze({enabled: false}),
+    filesystem: Object.freeze({enabled: false}),
+    javascript: Object.freeze({enabled: false}),
+    agents: Object.freeze({enabled: false}),
+    agent_jobs: Object.freeze({enabled: false}),
+    planning: Object.freeze({enabled: false}),
+    user_input: Object.freeze({enabled: false}),
+    web_search: Object.freeze({enabled: false}),
+    image_generation: Object.freeze({enabled: false}),
+    document_generation: Object.freeze({enabled: false})
+  })
+});
+
 // One stdio connection, one active turn. No automatic retries after a broken pipe.
 export class AppServer {
   #pending = new Map();
@@ -173,8 +192,10 @@ export class AppServer {
     return models.sort((a,b) => Number(b.isDefault) - Number(a.isDefault));
   }
 
-  async thread({cwd, threadId, model, writable = false}) {
+  async thread({cwd, threadId, model, writable = false, chat = false}) {
+    if (chat && writable) throw new Error('成员对话不能写入工作区。');
     const params = {cwd, model, approvalPolicy: 'never', sandbox: writable ? 'workspace-write' : 'read-only'};
+    if (chat) Object.assign(params, {config: chatConfig, developerInstructions: chatInstruction});
     const response = threadId
       ? await this.#rpc('thread/resume', {...params, threadId, excludeTurns: true})
       : await this.#rpc('thread/start', {...params, ephemeral: false});
@@ -199,7 +220,7 @@ export class AppServer {
     return this.#rpc('turn/interrupt', {threadId, turnId});
   }
 
-  async run({threadId, text, model, effort, onStart, onDelta, onUsage}) {
+  async run({threadId, text, model, effort, onStart, onDelta, onUsage, onItem}) {
     if (this.#active) throw new Error('Codex 正在处理另一项任务。');
     const items = new Map(), early = [];
     const done = Promise.withResolvers();
@@ -207,9 +228,11 @@ export class AppServer {
     done.promise.catch(() => {});
     let turnId, timer, grace;
     const notify = (method, p) => {
-      if (!['item/agentMessage/delta', 'item/completed', 'turn/completed', 'thread/tokenUsage/updated'].includes(method)) return;
+      if (!['item/started', 'item/agentMessage/delta', 'item/completed', 'turn/completed', 'thread/tokenUsage/updated'].includes(method)) return;
       if (!turnId) return early.push([method, p]);
       if ((p.turnId ?? p.turn?.id) !== turnId) return;
+      if ((method === 'item/started' || method === 'item/completed') && p.item) onItem?.(p.item);
+      if (method === 'item/started') return;
       if (method === 'thread/tokenUsage/updated') {
         const total = p.tokenUsage?.total?.totalTokens;
         if (Number.isSafeInteger(total) && total >= 0) onUsage?.(total);
@@ -221,7 +244,10 @@ export class AppServer {
       } else if (method === 'item/completed' && p.item.type === 'agentMessage') {
         items.set(p.item.id, p.item);
       } else if (method === 'turn/completed' && terminal.has(p.turn.status)) {
-        for (const item of p.turn.items ?? []) if (item.type === 'agentMessage') items.set(item.id, item);
+        for (const item of p.turn.items ?? []) {
+          if (item.type === 'agentMessage') items.set(item.id, item);
+          else onItem?.(item);
+        }
         const result = {turnId, status: p.turn.status, reply: agentText([...items.values()])};
         if (p.turn.status === 'failed') result.error = failureReason(p.turn.error);
         done.resolve(result);

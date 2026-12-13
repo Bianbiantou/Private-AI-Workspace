@@ -1,8 +1,11 @@
-# 账号版文件工作台
+# 账号版
 
-账号版提供四种固定的离线工具。管理员和成员使用各自的工作台账号，只能取得自己上传的原件和处理结果。这里没有对话、模型选择、任意命令或通往个人版的接口，不需要 OpenAI API 密钥，也不使用个人 Codex 额度。
+账号版供管理员邀请成员使用。成员使用自己的账号、密码和动态码登录，不能取得 Codex 登录、个人版地址或系统 SSH。
 
-个人 AI 对话请使用[个人版](Debian.md)。它使用独立的服务、端口和目录，只有本人可以使用。账号版不会给个人版补上登录验证。
+- **对话**使用运行服务的系统用户已经登录的 Codex。模型和额度都属于这个 Codex 账户。每位成员只能看到自己的对话。对话以只读、无网络的方式运行，并要求 Codex 关闭内置工具。一旦出现工具调用，这一轮回复会被丢弃，且不再沿用该段上下文。
+- **文件任务**仍是四种离线工具，在容器中处理，不调用模型。管理员和成员只能取得自己上传的原件和处理结果。
+
+个人版使用独立的服务、端口和目录，网页没有登录保护，并能在对话目录中写入和交付文件。不要把个人版转发给成员。账号版不会给个人版补上登录验证。
 
 ## 首次使用
 
@@ -42,7 +45,7 @@ ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:14311:127.0.0.1:14311 my-debian 
 
 ## 手机访问
 
-适用于已启用 [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) 的服务器。此入口只提供账号版，不会代理个人 Codex。首次配置请见下方的[启用私网 HTTPS](#启用私网-https)。
+适用于已启用 [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) 的服务器。此入口只提供账号版。成员对话由账号服务在本机调用 Codex，不会把个人版网页暴露到私网。首次配置请见下方的[启用私网 HTTPS](#启用私网-https)。
 
 1. 在手机安装 Tailscale，按官方的 [iPhone 和 iPad](https://tailscale.com/docs/install/ios) 或 [Android](https://tailscale.com/docs/install/android) 指引完成登录和连接。在设备列表确认能看到家里的服务器。手机上的其他 VPN 可能占用连接，详见 [Tailscale 的 VPN 共存说明](https://tailscale.com/docs/reference/faq/other-vpns)。
 2. 管理员在电脑账号版打开「账号安全 → 手机访问」。用手机相机扫描**网址二维码**，用系统浏览器打开。二维码仅包含私网 HTTPS 地址。不要用身份验证器扫描它。手机不能直接使用电脑上的 `127.0.0.1` 地址。
@@ -50,6 +53,20 @@ ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:14311:127.0.0.1:14311 my-debian 
 4. 在 iPhone 的 Safari 中选「分享 → 添加到主屏幕」，如有「作为网页 App 打开」选项请启用，详见 [Apple 指南](https://support.apple.com/zh-tw/guide/iphone/iphea86e5236/27/ios/27)。支持安装的其他浏览器可使用菜单中的安装功能。每次从主屏幕启动仍需连接 Tailscale。
 
 网页附带[应用清单](../public/manifest.webmanifest)和[断网提示](../public/paw-worker.js)。Service Worker 只在首页导航发生网络错误时返回一张静态说明页，不缓存网页、任务、登录响应、原件或结果，不执行后台重传。下载到手机的文件需自行保管。
+
+## 成员对话
+
+先在运行账号服务的同一个系统用户下完成 `codex login`。个人版如果使用 `~/.config/private-ai-workspace/service.env` 里的 `PAW_CODEX_PROXY`，账号服务也会读取这个文件。已安装的服务单元如果还没有这一行，请在核对差异后把下面的配置加到 `paw-private.service`，再执行 `systemctl --user daemon-reload` 并重启 `paw-private`。
+
+~~~
+EnvironmentFile=-%h/.config/private-ai-workspace/service.env
+~~~
+
+成员登录后打开「对话」。可以新建对话、选择 Codex 返回的模型和推理强度，然后发送文字。单条消息最多 12000 字。每个对话使用独立目录，Codex 在该目录中的权限与个人版相同：可写工作区、可以执行命令，不授予网络。成员只能继续自己的对话，不能打开别人的目录，也看不到个人版的数据。离线文件工具仍走「文件任务」，对话页不接收附件。
+
+所有成员和管理员共用一条 Codex 队列，同一时间只跑一轮。每人最多 2 条未完成消息。默认每人每天 40 条，按 UTC+8 零点重置，取消、失败或中断不退还。管理员可在「成员管理」把每日对话改为 1 至 500。停用账号会取消排队并中断该成员正在进行的对话。
+
+管理员能看到成员、模型、状态和上报的 Token，看不到消息正文。Token 数字来自 Codex 的累计上报，只供观察用量，不能当作账单。Codex 没有登录，或拒绝与个人版相同的可写且无网络设置时，对话会停在失败状态。
 
 ## 离线文件任务
 
@@ -82,13 +99,13 @@ ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:14311:127.0.0.1:14311 my-debian 
 | 恢复码遗失 | 验证器仍可用时，在「账号安全」重新生成，输入密码和新动态码。其他设备退出，整批旧恢复码立即失效 |
 | 验证器遗失 | 在登录页选择「更换验证器」，使用账号、密码和任一恢复码绑定新验证器。完成后旧验证器、旧会话和整批旧恢复码失效 |
 
-**系统边界**　邀请注册只创建工作台账号。使用手机或其他电脑的成员还需要自己的 Tailscale 身份和访问此设备 HTTPS 的权限。工作台不会自动邀请 Tailscale 用户或更改网络访问规则。测试不同账号时请使用不同的浏览器用户配置。不要把管理员的 SSH 凭据、终端或个人 Codex 登录交给成员。未启用公网、邮件找回、Passkey 或访客免登录。如果遗失密码，或同时丢失验证器和所有恢复码，目前没有自助重置流程。
+**系统边界**　邀请注册只创建工作台账号。使用手机或其他电脑的成员还需要自己的 Tailscale 身份和访问此设备 HTTPS 的权限。工作台不会自动邀请 Tailscale 用户或更改网络访问规则。测试不同账号时请使用不同的浏览器用户配置。不要把管理员的 SSH 凭据、终端、个人版地址或 Codex 登录交给成员。成员对话会消耗管理员的 Codex 额度，并在各自的对话目录里使用与个人版相同的可写权限。未启用公网、邮件找回、Passkey 或访客免登录。如果遗失密码，或同时丢失验证器和所有恢复码，目前没有自助重置流程。
 
 ## 部署
 
 ### 新的 Debian 主机
 
-使用 Debian 13 x86_64 的普通用户、用户级 systemd、可委派 CPU、内存和进程数限制的 cgroup v2 环境，以及 [Rootless Docker 所需的用户映射](https://docs.docker.com/engine/security/rootless/)。服务模板使用 `~/projects/private-ai-workspace` 和 `~/.local/bin/node`。先准备 Node.js 24.14 以上的 24.x、pnpm 11、Python 3、curl、tar 和 sha256sum。账号版无需登录 Codex。
+使用 Debian 13 x86_64 的普通用户、用户级 systemd、可委派 CPU、内存和进程数限制的 cgroup v2 环境，以及 [Rootless Docker 所需的用户映射](https://docs.docker.com/engine/security/rootless/)。服务模板使用 `~/projects/private-ai-workspace` 和 `~/.local/bin/node`。先准备 Node.js 24.14 以上的 24.x、pnpm 11、Python 3、curl、tar 和 sha256sum。文件任务无需登录 Codex。成员对话需要在同一个系统用户下执行 `codex login`。
 
 系统依赖由主机管理员安装一次。已具备 `newuidmap`、`newgidmap` 和 `slirp4netns` 时可跳过。
 

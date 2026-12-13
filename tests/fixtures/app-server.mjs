@@ -1,5 +1,6 @@
 import {createInterface} from 'node:readline';
 import assert from 'node:assert/strict';
+import {chatConfig, chatInstruction} from '../../app-server.mjs';
 
 const mode = process.argv[2];
 const send = o => process.stdout.write(JSON.stringify(o) + '\n');
@@ -31,6 +32,11 @@ for await (const line of createInterface({input: process.stdin})) {
     if (challenge) send({id: challenge, result: {account: {type: 'chatgpt'}}});
   } else if (method === 'thread/start' || method === 'thread/resume') {
     assert.equal(p.approvalPolicy, 'never');
+    if (p.developerInstructions) {
+      assert.equal(p.developerInstructions, chatInstruction);
+      assert.deepEqual(p.config, chatConfig);
+      assert.equal(p.sandbox, 'read-only');
+    } else assert.equal(p.config, undefined);
     if (method === 'thread/resume') assert.equal(p.threadId, 'thread');
     ok({thread: {id: 'thread', cwd: p.cwd, status: {type: 'idle'}}, sandbox: {
       type: p.sandbox === 'workspace-write' ? 'workspaceWrite' : 'readOnly', networkAccess: mode === 'network'

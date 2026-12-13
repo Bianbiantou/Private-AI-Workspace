@@ -33,6 +33,12 @@ test('关联早到事件、忽略其他轮次、拒绝审批、优先采用最�
   assert.equal((await c.turns(id)).data[0].status, 'completed');
 });
 
+test('成员对话与个人版一样使用可写工作区，不能同时要求关闭工具', async t => {
+  const c = await session(t);
+  assert.equal((await c.thread({cwd: process.cwd(), writable: true, model: 'test-model'})).id, 'thread');
+  await assert.rejects(c.thread({cwd: process.cwd(), chat: true, writable: true}), /不能写入/);
+});
+
 test('策略不符时停止发送，失败轮次不标记成功', async t => {
   const c = await session(t, 'network');
   await assert.rejects(c.thread({cwd: process.cwd()}), /沙箱/);

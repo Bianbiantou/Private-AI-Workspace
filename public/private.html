@@ -16,6 +16,7 @@
   <link rel="modulepreload" href="/fold.js">
   <script type="module" src="/identity.js"></script>
   <link rel="stylesheet" href="/accounts.css">
+  <link rel="stylesheet" href="/rich.css">
 </head>
 <body>
   <header class="bar">
@@ -23,6 +24,7 @@
       <button class="brand" type="button" data-replay aria-label="PAW · Private AI Workspace"><img data-landing src="/mark.svg" width="34" height="34" alt=""><span>PAW</span><small>Private AI<br>Workspace</small></button>
       <nav aria-label="工作台">
         <button data-view="files" aria-current="page"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18"/></svg>文件任务</button>
+        <button data-view="chat"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16.5 4 20l3.8-1.6A8.5 8.5 0 1 0 5 16.5Z"/></svg>对话</button>
         <button data-view="admin" id="admin-tab" hidden><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19c0-3.4 3-5.2 6.5-5.2s6.5 1.8 6.5 5.2M16 5a3 3 0 1 1 0 6m2 3c2.2.7 3.4 2.2 3.4 4.3"/></svg>成员管理</button>
         <button data-view="security"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c2 2 5 3 8 3v6c0 4.4-3.7 7.4-8 9-4.3-1.6-8-4.6-8-9V6c3 0 6-1 8-3Z"/><path d="m9 12 2 2 4-4"/></svg>账号安全</button>
       </nav>
@@ -163,15 +165,48 @@
         </section>
       </div>
     </section>
+    <section id="chat" hidden>
+      <div class="page-title">
+        <div><h1>对话</h1><p class="subtle">使用本机已登录的 Codex 和模型额度。每个对话有独立目录，Codex 在其中的权限与个人版相同，可以处理文件和命令。成员之间看不到彼此的目录。</p></div>
+        <span id="chat-health" class="badge muted" role="status">正在连接</span>
+      </div>
+      <div class="meters chat-meters">
+        <div><div class="between"><span>今日对话</span><strong id="chat-quota">—</strong></div><progress id="chat-progress" aria-label="今日对话使用量"></progress></div>
+      </div>
+      <div class="chat-layout">
+        <section class="panel chat-side">
+          <div class="between"><h2>我的对话</h2><button type="button" id="new-chat" class="link">新建</button></div>
+          <label class="find-job chat-find"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.75"/><path d="m16 16 5 5"/></svg>
+            <input id="chat-search" type="search" aria-label="搜索对话" placeholder="搜索对话" maxlength="100" autocomplete="off" spellcheck="false">
+          </label>
+          <div id="chat-list"></div>
+          <p id="chat-empty" class="subtle" hidden>还没有对话。</p>
+        </section>
+        <section class="panel chat-main">
+          <div class="between"><h2 id="chat-title">选择或新建对话</h2><button type="button" id="chat-stop" class="link" hidden>停止</button></div>
+          <div id="chat-log" aria-live="polite" aria-relevant="additions"></div>
+          <form id="chat-form">
+            <textarea id="chat-input" maxlength="12000" rows="2" placeholder="输入消息。Codex 只在这个对话自己的目录里处理。离线文件仍用「文件任务」。" aria-label="消息"></textarea>
+            <div class="chat-row">
+              <select id="chat-model" aria-label="模型"></select>
+              <select id="chat-effort" aria-label="推理强度"></select>
+              <button class="primary" id="chat-send" type="submit">发送</button>
+            </div>
+            <p id="chat-error" class="error" role="alert"></p>
+          </form>
+        </section>
+      </div>
+    </section>
     <section id="admin" hidden>
       <div class="page-title">
-        <div><h1>成员管理</h1><p class="subtle">管理邀请、额度和登录会话。其他成员的文件与预览仅本人可见。</p></div>
+        <div><h1>成员管理</h1><p class="subtle">管理邀请、额度和登录会话。其他成员的文件、预览和对话内容仅本人可见。</p></div>
         <button id="issue" class="primary">＋ 生成邀请码</button>
       </div>
       <div class="stats" id="stats"></div>
       <section class="panel group"><div class="between"><h2>工作台成员</h2><button id="probe" class="outline compact">检查离线容器</button></div><div id="members"></div></section>
       <section class="panel group"><h2>未使用的邀请</h2><p class="subtle">邀请码仅在生成时显示一次，有效期 24 小时。</p><div id="invitations"></div></section>
       <section class="panel group"><h2>任务调度</h2><p class="subtle">显示未结束任务和最近 30 条记录。所有成员共用一条队列。</p><div id="all-jobs"></div></section>
+      <section class="panel group"><h2>对话调度</h2><p class="subtle">显示最近 30 条对话记录的成员、模型和状态。不包含消息正文。所有成员共用一条 Codex 队列和你的登录额度。</p><div id="all-chats"></div></section>
     </section>
     <section id="security" hidden>
       <div class="page-title">

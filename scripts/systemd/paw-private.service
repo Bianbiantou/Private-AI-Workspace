@@ -1,5 +1,5 @@
 [Unit]
-Description=Private AI Workspace accounts and offline file tools
+Description=Private AI Workspace accounts, member chat, and offline file tools
 Wants=paw-docker.service
 After=paw-docker.service
 
@@ -8,6 +8,7 @@ Type=simple
 WorkingDirectory=%h/projects/private-ai-workspace
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=PAW_PORT=14311
+EnvironmentFile=-%h/.config/private-ai-workspace/service.env
 EnvironmentFile=-%h/.config/private-ai-workspace/tailnet.env
 ExecStart=%h/.local/bin/node private-server.mjs
 UMask=0077
