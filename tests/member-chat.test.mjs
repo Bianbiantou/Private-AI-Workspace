@@ -1,14 +1,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID, randomBytes} from 'node:crypto';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {URI} from 'otpauth';
-import {createPrivateServer} from '../private-server.mjs';
+import {createPrivateServer, loadMemberProxy} from '../private-server.mjs';
 import {memberPrompt, safeCause} from '../member-chat.mjs';
+
+test('旧版账号服务仅读取已配置的本机 Codex 代理，保留显式设置和手动启动环境', t => {
+  const home = mkdtempSync(join(tmpdir(),'paw-member-env-'));
+  t.after(() => rmSync(home,{recursive:true,force:true}));
+  const dir = join(home,'.config','private-ai-workspace');
+  const config = join(dir,'service.env');
+  const env = {INVOCATION_ID:'test',PAW_PORT:'14311'};
+  loadMemberProxy(env,home);
+  assert.equal(env.PAW_CODEX_PROXY,undefined);
+  mkdirSync(dir,{recursive:true});
+  writeFileSync(config,'PAW_CODEX_PROXY="http://127.0.0.1:7890"\nUNRELATED=skip\n');
+  const manual = {PAW_PORT:'14311'};
+  loadMemberProxy(manual,home);
+  assert.equal(manual.PAW_CODEX_PROXY,undefined);
+  const disabled = {...env,PAW_CODEX_PROXY:''};
+  loadMemberProxy(disabled,home);
+  assert.equal(disabled.PAW_CODEX_PROXY,'');
+  loadMemberProxy(env,home);
+  assert.equal(env.PAW_CODEX_PROXY,'http://127.0.0.1:7890');
+  assert.equal(env.UNRELATED,undefined);
+  writeFileSync(config,'PAW_CODEX_PROXY=http://external.example:7890\n');
+  delete env.PAW_CODEX_PROXY;
+  assert.throws(() => loadMemberProxy(env,home),/PAW_CODEX_PROXY/);
+  assert.equal(env.PAW_CODEX_PROXY,undefined);
+});
 
 function codexDouble() {
   const calls = [];
@@ -154,8 +179,114 @@ test('可写对话会保留命令执行的回复并沿用上下文，额度用�
   assert.equal(threads.at(-1).threadId, remoteId);
   assert.equal(threads.at(-1).writable, true);
   assert.equal((await member.post('chats/send', {id:randomUUID(), conversationId:created.id, text:'第三句', model:'gpt-test', effort:'medium'})).status, 429);
-  assert.equal(safeCause(new Error('thread/start 被拒绝 (-32602)')), 'Codex 连接中断，请稍后再试。');
+  assert.match(safeCause(new Error('thread/start 被拒绝 (-32602)')), /无法打开对话/);
   assert.equal(safeCause(new Error('原始密钥 /home/user/.codex')), '对话没有完成，请稍后再试。');
+});
+
+test('读取登录状态短暂失败后恢复，共用一次连接检查，发送与轮询不重复查询模型', async t => {
+  const bridge = codexDouble();
+  const session = await bridge.connect();
+  let reads = 0, catalogs = 0;
+  session.account = async options => {
+    assert.deepEqual(options,{statusOnly:true});
+    if (++reads <= 2) throw new Error('getAuthStatus 被拒绝 (-32603)');
+    return 'chatgpt';
+  };
+  const models = session.models;
+  session.models = async () => { catalogs++; return models(); };
+  const {app, base} = await setup(t,bridge.connect);
+  const owner = client(base);
+  await owner.enroll('admin',app.accounts.setup().code);
+  const results = await Promise.all([owner.get('chats'),owner.get('chats')]);
+  for (const response of results) assert.equal((await response.json()).connection.ok,true);
+  const created = await (await owner.post('chats')).json();
+  const body = {id:randomUUID(),conversationId:created.id,text:'test',model:'gpt-test',effort:'medium'};
+  assert.equal((await owner.post('chats/send',body)).status,201);
+  await app.chat.idle();
+  await owner.get('chats');
+  assert.equal(reads,3);
+  assert.equal(catalogs,1);
+  assert.equal(bridge.calls.filter(c => c.kind === 'run').length,1);
+  assert.equal(app.chat.quota(app.accounts.users()[0]).today,1);
+  const now = app.chat.now();
+  app.chat.now = () => now + 61000;
+  await app.chat.refresh();
+  assert.equal(catalogs,2);
+});
+
+test('断开的子进程重新连接，不自动重发已交给 Codex 的消息', async t => {
+  const first = codexDouble(), second = codexDouble();
+  const session = await first.connect();
+  let runs = 0, connects = 0;
+  session.run = async () => {
+    runs++;
+    await session.close();
+    throw new Error('Codex 连接中断，执行结果待核对。');
+  };
+  const {app,base} = await setup(t,async () => ++connects === 1 ? session : second.connect());
+  const owner = client(base);
+  await owner.enroll('admin',app.accounts.setup().code);
+  const created = await (await owner.post('chats')).json();
+  const body = {id:randomUUID(),conversationId:created.id,text:'test',model:'gpt-test',effort:'medium'};
+  assert.equal((await owner.post('chats/send',body)).status,201);
+  await app.chat.idle();
+  assert.equal((await (await owner.get('chats')).json()).connection.ok,true);
+  assert.equal(connects,2);
+  assert.equal(runs,1);
+  assert.equal(second.calls.length,0);
+  const history = await (await owner.get('chats/'+created.id)).json();
+  assert.equal(history.messages.length,1);
+  assert.equal(history.messages[0].status,'failed');
+  assert.match(history.messages[0].error,/待核对/);
+});
+
+test('持续读取失败时限制重试、区分登录和模型错误，不把服务端原文发给成员', async t => {
+  const bridge = codexDouble();
+  const session = await bridge.connect();
+  let reads = 0;
+  session.account = async () => { reads++; throw new Error('account/read 被拒绝 (-32603)'); };
+  const {app} = await setup(t,bridge.connect);
+  await assert.rejects(app.chat.refresh());
+  assert.equal(reads,3);
+  assert.match(app.chat.connection.error,/登录状态/);
+  session.account = async () => 'chatgpt';
+  session.models = async () => { throw new Error('model/list 响应超时，private details'); };
+  await assert.rejects(app.chat.refresh());
+  assert.match(app.chat.connection.error,/模型列表/);
+  assert.doesNotMatch(app.chat.connection.error,/private details/);
+  session.account = async () => null;
+  await assert.rejects(app.chat.refresh(),/codex login/);
+  assert.equal(session.closed,true);
+});
+
+test('慢速连接期间先返回本人历史，检查失败后可手动重连且不会触发发送', async t => {
+  const bridge = codexDouble();
+  const session = await bridge.connect();
+  const blocked = Promise.withResolvers();
+  let reads = 0;
+  session.account = async () => {
+    if (++reads === 1) return blocked.promise;
+    return 'chatgpt';
+  };
+  const {app,base} = await setup(t,bridge.connect);
+  const owner = client(base);
+  await owner.enroll('admin',app.accounts.setup().code);
+  const created = await (await owner.post('chats')).json();
+  const pending = await (await owner.get('chats')).json();
+  assert.deepEqual(pending.connection,{ok:false,checking:true});
+  assert.equal(pending.conversations[0].id,created.id);
+  let notified = 0;
+  app.chat.changed = () => { notified++; };
+  blocked.reject(new Error('account/read 响应超时'));
+  await assert.rejects(app.chat.refreshing);
+  assert.equal(notified,1);
+  const failed = await (await owner.get('chats')).json();
+  assert.match(failed.connection.error,/登录状态/);
+  assert.equal(reads,1);
+  const recovered = await (await owner.get('chats?reconnect=1')).json();
+  assert.equal(recovered.connection.ok,true);
+  assert.equal(reads,2);
+  assert.equal(bridge.calls.length,0);
 });
 
 test('队列满时拒绝新消息，停用账号会停止正在进行的对话', async t => {

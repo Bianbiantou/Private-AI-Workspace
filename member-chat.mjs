@@ -2,6 +2,7 @@ import {mkdirSync, lstatSync, realpathSync} from 'node:fs';
 import {join, sep} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import {check, RequestError} from './identity.mjs';
 import {validId} from './jobs.mjs';
 import {AppServer} from './app-server.mjs';
@@ -9,6 +10,7 @@ import {AppServer} from './app-server.mjs';
 const day = 86400000;
 const dailyDefault = 40;
 const queueDefault = 2;
+const catalogLifetime = 60_000;
 const open = "status IN ('queued','running')";
 
 export function memberPrompt(text) {
@@ -41,6 +43,11 @@ function inside(root, target) {
 
 export function safeCause(error) {
   const message = String(error?.message || '');
+  if (/^(?:getAuthStatus|account\/read) (被拒绝|响应超时)/.test(message)) return '无法读取 Codex 登录状态，请检查服务器网络和登录状态。';
+  if (/^model\/list (被拒绝|响应超时)/.test(message)) return '无法获取 Codex 模型列表，请检查服务器网络后重试。';
+  if (/^initialize (被拒绝|响应超时)/.test(message)) return 'Codex 启动握手失败，请检查服务器上的 Codex 服务。';
+  if (/^thread\/(start|resume) 被拒绝/.test(message)) return 'Codex 无法打开对话，请检查模型和工作区设置。';
+  if (/^turn\/start 被拒绝/.test(message)) return 'Codex 拒绝了本次请求，请检查模型和思考强度。';
   if (/^(Codex |无法启动 Codex|请在服务器上运行 codex|对话目录|对话仍在运行|成员对话不能写入)/.test(message)) return message;
   if (/(响应超时|被拒绝|连接中断|无效或过大|无法启动)/.test(message)) return 'Codex 连接中断，请稍后再试。';
   return '对话没有完成，请稍后再试。';
@@ -49,6 +56,9 @@ export function safeCause(error) {
 // 成员共用管理员的 Codex 登录。每个对话使用与个人版相同的可写工作区，目录按成员隔离。
 export class MemberChat {
   #worker;
+  #catalogExpires = 0;
+  #retryAfter = 0;
+  #notifyConnection = false;
   #wakePending = false;
   #active;
   #stopping = false;
@@ -161,33 +171,73 @@ export class MemberChat {
     return this.db.prepare(`SELECT id, user_id AS userId, status, model, created, started, ended
       FROM messages ORDER BY rowid DESC LIMIT 30`).all();
   }
-  async refresh() {
-    if (this.#active) return;
-    if (this.refreshing) return this.refreshing;
-    this.refreshing = (async () => {
+  async #checkConnection() {
+    // Retry only the initial handshake and read-only calls. A failed turn
+    // may already be running, so never replay a thread or message here.
+    for (let attempt = 0; ; attempt++) {
+      if (this.#stopping) throw new Error('服务正在关闭。');
       try {
         if (!this.client || this.client.closed) this.client = await this.connect({cwd: this.workspaceRoot});
-        if (this.#stopping) return this.client.close();
-        if (!await this.client.account()) {
+        if (this.#stopping) {
+          await this.client.close();
+          throw new Error('服务正在关闭。');
+        }
+        if (!await this.client.account({statusOnly:true})) {
           await this.client.close();
           throw new Error('请在服务器上运行 codex login 并刷新。');
         }
-        this.catalog = await this.client.models();
-        if (!this.catalog.length) throw new Error('Codex 暂未返回可用模型。');
+        const catalog = await this.client.models();
+        if (!catalog.length) throw new Error('Codex 暂未返回可用模型。');
+        return catalog;
+      } catch (error) {
+        const temporary = /^(?:(?:getAuthStatus|account\/read|model\/list) 被拒绝 \(-32603\)|Codex 连接中断)/.test(error.message);
+        if (this.#stopping || !temporary || attempt >= 2) throw error;
+        await delay(250 * (attempt + 1));
+      }
+    }
+  }
+  async refresh() {
+    if (this.#active) return;
+    if (this.refreshing) return this.refreshing;
+    if (this.connection.ok && !this.client?.closed && this.now() < this.#catalogExpires) return;
+    this.refreshing = (async () => {
+      try {
+        this.catalog = await this.#checkConnection();
+        this.#catalogExpires = this.now() + catalogLifetime;
+        this.#retryAfter = 0;
         this.connection = {ok: true};
       } catch (error) {
         this.catalog = [];
+        this.#retryAfter = this.now() + 30_000;
         this.connection = {ok: false, error: safeCause(error)};
         throw error;
       }
-    })().finally(() => { this.refreshing = null; });
+    })().finally(() => {
+      this.refreshing = null;
+      if (this.#notifyConnection && !this.#stopping) {
+        this.#notifyConnection = false;
+        this.changed();
+      }
+    });
     return this.refreshing;
   }
-  async overview(user) {
-    await this.refresh().catch(() => {});
+  async overview(user, reconnect = false) {
+    // A remote account check can take tens of seconds. Keep local history
+    // available while all tabs share the same in-flight check.
+    if (reconnect || this.now() >= this.#retryAfter) {
+      let timer;
+      await Promise.race([
+        this.refresh().catch(() => {}),
+        new Promise(resolve => { timer = setTimeout(resolve, 1200); })
+      ]);
+      clearTimeout(timer);
+    }
     const conversations = this.db.prepare(`SELECT id,title,created,updated FROM conversations
       WHERE user_id=? ORDER BY updated DESC, rowid DESC LIMIT 40`).all(user.id).map(row => this.#publicConversation(row));
-    return {conversations, models: this.catalog, connection: this.connection, quota: this.quota(user)};
+    const checking = this.refreshing && (!this.connection.ok || this.client?.closed);
+    if (checking) this.#notifyConnection = true;
+    return {conversations, models: checking ? [] : this.catalog,
+      connection: checking ? {ok:false, checking:true} : this.connection, quota: this.quota(user)};
   }
   history(user, id) {
     if (!validId(id)) throw new RequestError(404, '对话不存在。');

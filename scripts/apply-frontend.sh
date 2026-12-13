@@ -99,7 +99,3 @@ if ((${#services[@]})); then systemctl --user start "${services[@]}"; fi
 verify_running
 trap - EXIT HUP INT TERM
 echo "已验证版本 ${tip:0:8}，保留原来的分支、服务启用状态与网络设置。"
-if [[ -f "$HOME/.config/private-ai-workspace/service.env" ]] &&
-   ! grep -Fq 'EnvironmentFile=-%h/.config/private-ai-workspace/service.env' "$HOME/.config/systemd/user/paw-private.service" 2>/dev/null; then
-  echo '如成员对话需要个人版的代理，请按 docs/Accounts.md 核对 paw-private.service 的 service.env 配置。'
-fi

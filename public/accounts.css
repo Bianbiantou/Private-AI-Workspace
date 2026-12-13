@@ -259,7 +259,8 @@ body:has(#chat:not([hidden])) .bar {display:none}
 #chat-stop:before {content:"";width:10px;height:10px;border-radius:2px;background:currentColor}
 #chat-stop:not([hidden])+.send {margin-left:0}
 #chat-error:not(:empty),#chat-warning:not(:empty) {max-height:18dvh;overflow:auto}
-#chat-warning:not(:empty) {margin:0 var(--gutter);flex:none}
+#chat-warning:not(:empty) {margin:0 var(--gutter);flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding-block:6px}
+#chat-reconnect {flex:none;min-height:40px;color:inherit;font-weight:600}
 .desk:has(#chat:not([hidden])) :is(.connection-warning,#page-error:not(:empty)) {
   position:fixed;inset:62px 12px auto;z-index:4;margin:0 auto;width:fit-content;max-width:calc(100% - 24px);
 }

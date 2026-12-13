@@ -21,7 +21,13 @@ for await (const line of createInterface({input: process.stdin})) {
     assert.equal(method, 'initialized');
     assert.equal(id, undefined);
     ready = true;
+  } else if (method === 'getAuthStatus') {
+    assert.deepEqual(p,{includeToken:false,refreshToken:false});
+    if (mode === 'profile-only') send({id,error:{code:-32601,message:'unknown method'}});
+    else if (mode === 'auth-error') send({id,error:{code:-32603,message:'private data'}});
+    else ok({authMethod:mode === 'signed-out' ? null : 'chatgpt',authToken:null});
   } else if (method === 'account/read') {
+    assert.notEqual(mode,'status-only');
     assert.equal(p.refreshToken, false);
     if (mode === 'exit') process.exit(1);
     if (mode === 'reorder') challenge = id;

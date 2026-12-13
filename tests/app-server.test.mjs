@@ -12,6 +12,17 @@ const session = async (t, mode = 'ok', extra) => {
 };
 const input = {threadId: 'thread', text: '你好\n第二行', model: 'test-model', effort: 'medium'};
 
+test('成员登录检查不读取令牌，只有缺少状态接口才回退到账号资料查询', async t => {
+  const status = await session(t,'status-only');
+  assert.equal(await status.account({statusOnly:true}),'chatgpt');
+  const older = await session(t,'profile-only');
+  assert.equal(await older.account({statusOnly:true}),'chatgpt');
+  const signedOut = await session(t,'signed-out');
+  assert.equal(await signedOut.account({statusOnly:true}),null);
+  const failed = await session(t,'auth-error');
+  await assert.rejects(failed.account({statusOnly:true}),{rpcCode:-32603,message:'getAuthStatus 被拒绝 (-32603)'});
+});
+
 test('JSONL 握手、并行请求乱序应答、登录状态脱敏', async t => {
   const c = await session(t, 'reorder');
   const [type, models] = await Promise.all([c.account(), c.models()]);

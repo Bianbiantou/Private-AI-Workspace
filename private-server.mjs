@@ -1,11 +1,14 @@
 import http from 'node:http';
 import {existsSync, readFileSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {parseEnv} from 'node:util';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Accounts, check, RequestError, same, sessionLifetime} from './identity.mjs';
 import {Jobs, validId} from './jobs.mjs';
 import {DockerRunner, maxInput} from './sandbox.mjs';
 import {MemberChat} from './member-chat.mjs';
+import {codexEnvironment} from './app-server.mjs';
 import {checkServe, validateOrigin} from './tailnet.mjs';
 
 const root = import.meta.dirname;
@@ -200,7 +203,7 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
           board.chats = chat.recent();
           return json(res, board);
         }
-        if (path === '/api/chats') return json(res, await chat.overview(session));
+        if (path === '/api/chats') return json(res, await chat.overview(session,url.searchParams.get('reconnect') === '1'));
         if (path.startsWith('/api/chats/')) {
           const id = path.slice('/api/chats/'.length);
           if (!validId(id)) missing();
@@ -321,9 +324,23 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
   return {app,tailnet,accounts,jobs,chat,probe,close};
 }
 
+// Older systemd installations predate the service.env entry in paw-private.
+// Honor the operator's existing loopback proxy only. Never source the file.
+export function loadMemberProxy(env, home) {
+  if (!env.INVOCATION_ID || env.PAW_PORT !== '14311' || env.PAW_CODEX_PROXY !== undefined) return;
+  const file = join(home,'.config','private-ai-workspace','service.env');
+  if (!existsSync(file)) return;
+  const proxy = parseEnv(readFileSync(file,'utf8')).PAW_CODEX_PROXY;
+  if (!proxy) return;
+  codexEnvironment({PAW_CODEX_PROXY:proxy});
+  env.PAW_CODEX_PROXY = proxy;
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.getuid?.() === 0) throw new Error('必须使用普通用户运行工作台。');
   process.umask(0o077);
+  try { loadMemberProxy(process.env,homedir()); }
+  catch { console.warn('未能加载 service.env 的本机 Codex 代理，请检查权限与格式。'); }
   const port = Number(process.env.PAW_PORT || 4311);
   check(Number.isInteger(port) && port > 0 && port <= 65535, '网页端口无效。');
   const workspace = createPrivateServer({tailnetOrigin:process.env.PAW_TAILNET_ORIGIN});

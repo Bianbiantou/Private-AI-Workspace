@@ -343,13 +343,18 @@ async function paintChat(overview, detail) {
   $('chat-progress').max = quota.daily;
   $('chat-progress').value = Math.min(quota.today, quota.daily);
   const connected = overview.connection?.ok;
-  $('chat-health').textContent = connected ? 'Codex 已连接' : '未连接';
+  const checking = overview.connection?.checking;
+  $('chat-health').textContent = connected ? 'Codex 已连接' : checking ? '正在连接…' : '未连接';
   $('chat-health').classList.toggle('online',!!connected);
-  $('chat-warning').textContent = connected ? '' : (overview.connection?.error || 'Codex 未连接');
+  $('chat-warning').hidden = !!(connected || checking);
+  $('chat-problem').textContent = connected || checking ? '' : (overview.connection?.error || 'Codex 未连接');
   const catalog = JSON.stringify(overview.models || []);
-  if (catalog !== state.chatModels) {
+  // Preserve the user's model and effort while a disconnected catalog is empty.
+  if (!connected && !state.chatModels) {
+    fillSelect($('chat-model'),[['',checking ? '正在连接 Codex…' : '暂无模型']]);
+  } else if (connected && catalog !== state.chatModels) {
     state.chatModels = catalog;
-    fillSelect($('chat-model'), overview.models?.length ? overview.models.map(item => [item.id, item.name]) : [['','暂无模型']], $('chat-model').value || overview.models?.find(item => item.isDefault)?.id);
+    fillSelect($('chat-model'), overview.models.map(item => [item.id, item.name]), $('chat-model').value || overview.models.find(item => item.isDefault)?.id);
     chatEfforts();
   }
   listConversations();
@@ -389,8 +394,8 @@ async function paintChat(overview, detail) {
   if (switched || nearBottom) log.scrollTop = log.scrollHeight;
   chatUI.syncLatest();
 }
-async function showChat(rev) {
-  const overview = await api('chats');
+async function showChat(rev, reconnect) {
+  const overview = await api(reconnect ? 'chats?reconnect=1' : 'chats');
   if (state.expired || rev !== state.revision) return;
   let detail = null;
   if (state.chatId) {
@@ -432,9 +437,14 @@ function connection(available) {
   $('connection-warning').hidden = available;
 }
 $('reconnect').onclick = () => perform($('reconnect'),refresh);
+$('chat-reconnect').onclick = () => perform($('chat-reconnect'),async () => {
+  $('chat-reconnect').textContent = '连接中…';
+  try { await refresh(true); }
+  finally { if (!state.expired) $('chat-reconnect').textContent = '重新连接'; }
+});
 window.addEventListener('offline',() => connection(false));
 window.addEventListener('online',() => { if (!state.expired) void refresh(); });
-async function refresh() {
+async function refresh(reconnect = false) {
   if (state.expired) return;
   const rev = ++state.revision;
   try {
@@ -447,7 +457,7 @@ async function refresh() {
     $('account-name').textContent = me.username;
     $('avatar').textContent = me.username[0].toUpperCase();
     const view = state.view;
-    if (view === 'chat') await showChat(rev);
+    if (view === 'chat') await showChat(rev,reconnect);
     else {
       const data = await api(view === 'security' ? 'sessions' : 'admin/dashboard');
       if (state.expired || rev !== state.revision) return;
@@ -527,6 +537,7 @@ document.addEventListener('visibilitychange',() => { if (!document.hidden && !st
 async function poll() {
   if (state.expired) return;
   if (!document.hidden) await refresh();
-  if (!state.expired) window.setTimeout(poll,state.events?.readyState === 1 ? 30000 : 5000);
+  const waitingForCodex = state.view === 'chat' && state.chatCatalog?.connection?.checking;
+  if (!state.expired) window.setTimeout(poll,!waitingForCodex && state.events?.readyState === 1 ? 30000 : 5000);
 }
 window.setTimeout(poll,5000);

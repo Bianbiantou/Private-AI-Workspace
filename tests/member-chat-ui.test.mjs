@@ -22,12 +22,14 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
   const model = {id:'example',name:'测试模型',efforts:['low','high'],defaultEffort:'high'};
   const conversations = [{id:'old',title:'旧对话'}];
   const writes = [];
+  let connected = true;
   globalThis.fetch = async (url, options={}) => {
     const body = options.body && JSON.parse(options.body);
     if (body) writes.push({url,body});
     if (url === '/api/me') return Response.json({username:'guest',sessionId:'s',csrf:'token',role:'member'});
     if (url === '/api/sessions') return Response.json([]);
-    if (url === '/api/chats' && !body) return Response.json({quota,conversations,connection:{ok:true},models:[model]});
+    if (['/api/chats','/api/chats?reconnect=1'].includes(url) && !body) return Response.json({quota,conversations,
+      connection:connected ? {ok:true} : {ok:false,error:'无法读取 Codex 登录状态。'},models:connected ? [model] : []});
     if (url === '/api/chats') {
       conversations.unshift({id:'new',title:'新的提问'});
       return Response.json(conversations[0]);
@@ -71,6 +73,20 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
   $('#chat-effort').onchange();
   input.value = '另一份草稿';
   input.oninput();
+  connected = false;
+  await $('[data-view=chat]').onclick();
+  assert.equal($('#chat-warning').hidden,false);
+  assert.match($('#chat-problem').textContent,/登录状态/);
+  assert.equal($('#chat-send').disabled,true);
+  connected = true;
+  const checking = $('#chat-reconnect').onclick();
+  assert.equal($('#chat-reconnect').disabled,true);
+  await checking;
+  assert.equal($('#chat-warning').hidden,true);
+  assert.equal($('#chat-send').disabled,false);
+  assert.equal(input.value,'另一份草稿');
+  assert.equal($('#chat-effort').value,'low');
+  assert.equal(writes.length,0);
   await $('#quick-new').onclick();
   assert.equal(input.value,draft);
   assert.equal($('#chat-log').childElementCount,0);

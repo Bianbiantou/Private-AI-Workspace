@@ -160,8 +160,10 @@ export class AppServer {
       if (!p) return;
       clearTimeout(p.timer);
       this.#pending.delete(id);
-      if (error) p.reject(new Error(p.method + ' 被拒绝 (' + error.code + ')'));
-      else p.resolve(result);
+      if (error) {
+        const rpcCode = Number.isInteger(error.code) ? error.code : null;
+        p.reject(Object.assign(new Error(p.method + ' 被拒绝 (' + rpcCode + ')'),{rpcCode}));
+      } else p.resolve(result);
       return;
     }
     if (params?.threadId && params.threadId === this.#active?.threadId) {
@@ -169,7 +171,17 @@ export class AppServer {
     }
   }
 
-  async account() {
+  async account({statusOnly = false} = {}) {
+    if (statusOnly) {
+      // Member chat only needs the login method. Avoid the network-dependent
+      // account profile lookup and never request credentials.
+      try {
+        const {authMethod} = await this.#rpc('getAuthStatus', {includeToken: false, refreshToken: false});
+        return authMethod ?? null;
+      } catch (error) {
+        if (error.rpcCode !== -32601) throw error;
+      }
+    }
     const {account} = await this.#rpc('account/read', {refreshToken: false});
     return account?.type ?? null;
   }

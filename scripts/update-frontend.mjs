@@ -36,9 +36,9 @@ export function prepare(repo=workspace) {
   }
   git('merge-base','--is-ancestor',baseline,tip);
   git('merge-base','--is-ancestor',memberRelease,tip);
-  // Only the pinned history includes changes to the service template. Later
-  // updates must still fit the original allowlist, including intermediate commits.
-  const allowed = /^(?:public\/[\w.-]+|tests\/[\w.-]+\.test\.mjs|(?:private-server|server|jobs)\.mjs|scripts\/(?:connect\.mjs|open-personal\.mjs|ssh-target\.mjs|update-frontend\.mjs|apply-frontend\.sh)|Update-PAW\.cmd|Open-Personal\.cmd|README\.md|docs\/(?:Accounts|Debian)\.md)$/;
+  // Only the pinned history includes changes to the service template. Check
+  // every later commit, including changes to the Codex bridge and its fixture.
+  const allowed = /^(?:public\/[\w.-]+|tests\/(?:[\w.-]+\.test|fixtures\/app-server)\.mjs|(?:private-server|member-chat|app-server|server|jobs)\.mjs|scripts\/(?:connect\.mjs|open-personal\.mjs|ssh-target\.mjs|update-frontend\.mjs|apply-frontend\.sh)|Update-PAW\.cmd|Open-Personal\.cmd|README\.md|docs\/(?:Accounts|Debian)\.md)$/;
   const paths=git('log','--no-merges','--no-renames','--format=','--name-only','-z',memberRelease+'..'+tip).split('\0').filter(Boolean);
   const unsupported=paths.find(path=>!allowed.test(path));
   if(unsupported || git('rev-list','--merges',baseline+'..'+tip)) {
