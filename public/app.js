@@ -1,4 +1,4 @@
-import {setupChat, resizeInput as resizeTextarea, copyReply} from './chat.js';
+import {setupChat, setupModelPicker, effortLabel, resizeInput as resizeTextarea, copyReply} from './chat.js';
 import {drafts} from './drafts.js';
 import {taskPanel} from './tasks.js';
 import {renderQuestions} from './questions.js';
@@ -6,6 +6,10 @@ import {renderMarkdown, imagePreview} from './rich.js';
 const $=s=>document.querySelector(s),state={data:null,ready:false,current:null,history:[],files:[],busy:false,used:false,requestId:null,scope:drafts.getItem('scope')||'projectless'};
 const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
 const {closeDrawer, syncLatest, renderList:showList} = setupChat({newChat, onSearch:renderList});
+const picker = setupModelPicker($('#model'), $('#effort'), $('#persistent'), () => {
+  state.requestId = null;
+  saveDraft();
+});
 updateSend();
 function updateSend(){
   const hasInput=!!$('#message').value.trim()||state.files.length>0;
@@ -14,7 +18,8 @@ function updateSend(){
   $('#composer').setAttribute('aria-busy',String(state.busy));
   $('#add-file').disabled=state.busy||!state.ready;
   $('#message').readOnly=!state.ready||state.busy;
-  for(const node of document.querySelectorAll('#model,#effort,#email,#notify,.starters button'))node.disabled=state.busy||!state.ready;
+  picker.disabled=state.busy||!state.data?.models.length;
+  for(const node of document.querySelectorAll('#email,#notify,.starters button'))node.disabled=state.busy||!state.ready;
   for(const button of document.querySelectorAll('.attachment button'))button.disabled=state.busy;
 }
 function setBusy(value){
@@ -22,7 +27,6 @@ function setBusy(value){
   updateSend();
 }
 const labels={pending:'等待 Dot 接收',approved:'Dot 已接收，等待客户端空闲',sending:'正在转交',sent:'处理中',completed:'已完成',failed:'处理失败',interrupted:'已中断',uncertain:'结果待核对',cancelled:'已取消'};
-const efforts={low:'低',medium:'中',high:'高',xhigh:'很高',max:'最高',ultra:'极高'};
 const mails={skipped:'',none:'',sending:'通知邮件发送中',accepted:'通知邮件：服务器已接收',unknown:'通知邮件：发送结果未确认'};
 function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
 function toast(text){$('#toast').textContent=text;$('#toast').classList.add('show');window.clearTimeout(state.toastTimer);state.toastTimer=window.setTimeout(()=>$('#toast').classList.remove('show'),6500);}
@@ -39,8 +43,6 @@ async function api(url,data,options={}){
   const response=await fetch(url,{...options,...(data!==undefined?{method:'POST',headers:{'Content-Type':'application/json','X-Dialog-CSRF':state.data.csrf},body:JSON.stringify(data)}:{})});
   const result=await response.json();if(!response.ok)throw new Error(result.error||'请求失败。');return result;
 }
-function selectOptions(node,items,current){node.replaceChildren(...items.map(([value,label])=>{const o=el('option',label);o.value=value;return o;}));if(items.some(i=>i[0]===current))node.value=current;}
-function refreshEfforts(){if(!state.data)return;const m=state.data.models.find(m=>m.id===$('#model').value);selectOptions($('#effort'),(m?.efforts||[]).map(x=>[x,efforts[x]||x]),$('#effort').value||m?.defaultEffort);}
 function renderList(){
   if(!state.data)return;
   const rows=state.data.conversations.filter(c=>c.scope===state.scope &&
@@ -72,14 +74,27 @@ async function choose(c,save=true){
     disconnected();
   }
 }
-function saveDraft(){if(!state.ready)return;drafts.setItem('draft:'+(state.current?.id||'new:'+state.scope),JSON.stringify({text:$('#message').value,model:$('#model').value,effort:$('#effort').value,files:state.files,requestId:state.requestId}));}
-function loadDraft(){let d={};try{d=JSON.parse(drafts.getItem('draft:'+(state.current?.id||'new:'+state.scope))||'{}');}catch{}$('#message').value=d.text||'';if(state.data.models.some(m=>m.id===d.model))$('#model').value=d.model;refreshEfforts();if([...$('#effort').options].some(o=>o.value===d.effort))$('#effort').value=d.effort;state.files=d.files||[];state.requestId=d.requestId||null;renderFiles();resizeInput();}
+function saveDraft(){
+  if(!state.ready)return;
+  drafts.setItem('draft:'+(state.current?.id||'new:'+state.scope),JSON.stringify({
+    text:$('#message').value,...picker.draft,files:state.files,requestId:state.requestId
+  }));
+}
+function loadDraft(){
+  let d={};
+  try{d=JSON.parse(drafts.getItem('draft:'+(state.current?.id||'new:'+state.scope))||'{}');}catch{}
+  $('#message').value=d.text||'';
+  state.requestId=picker.restore(d) ? d.requestId||null : null;
+  state.files=d.files||[];
+  renderFiles();
+  resizeInput();
+}
 function renderFiles(){$('#attachments').replaceChildren(...state.files.map(f=>{const chip=el('span',f.name,'attachment'),remove=el('button','×');remove.type='button';remove.setAttribute('aria-label','移除 '+f.name);remove.onclick=()=>{state.requestId=null;state.files=state.files.filter(x=>x.id!==f.id);renderFiles();saveDraft();};if(f.mime)chip.prepend(imagePreview('/api/files/'+f.id,f.name,true));chip.append(remove);return chip;}));updateSend();}
 let historyRevision=0;
 async function history(){if(!state.current)return;const selected=state.current.id,revision=++historyRevision;const result=await api('/api/history?id='+encodeURIComponent(selected));if(state.current?.id!==selected||revision!==historyRevision)return;const stable=rows=>JSON.stringify(rows.map(({updated,...row})=>row));const changed=stable(state.history)!==stable(result);state.history=result;if(changed||$('#messages').dataset.conversation!==selected)renderHistory();}
 function renderHistory(){const box=$('#messages'),nearBottom=box.scrollHeight-box.scrollTop-box.clientHeight<100;const switched=box.dataset.conversation!==state.current.id;box.dataset.conversation=state.current.id;box.replaceChildren();
   if(!state.history.length){const d=el('div',undefined,'empty');d.append(el('p','在下方输入消息，继续这个对话。'),el('small','这里只显示通过本程序发送的消息和回复。'));box.append(d);}
-  for(const r of state.history){const user=el('article',undefined,'message user');user.id='request-'+r.id;user.append(el('pre',r.payload.text||'（附件消息）'));for(const f of r.payload.files){const a=el('a','▤ '+f.name,'file-link');a.href='/api/files/'+f.id+'?download=1';if(f.mime)user.append(imagePreview('/api/files/'+f.id,f.name));a.download=f.name;user.append(a);}const meta=el('div',`${new Date(r.created).toLocaleString('zh-CN')} · ${r.payload.model} · ${efforts[r.payload.effort]||r.payload.effort}`,'meta');user.append(meta);box.append(user);
+  for(const r of state.history){const user=el('article',undefined,'message user');user.id='request-'+r.id;user.append(el('pre',r.payload.text||'（附件消息）'));for(const f of r.payload.files){const a=el('a','▤ '+f.name,'file-link');a.href='/api/files/'+f.id+'?download=1';if(f.mime)user.append(imagePreview('/api/files/'+f.id,f.name));a.download=f.name;user.append(a);}const meta=el('div',`${new Date(r.created).toLocaleString('zh-CN')} · ${r.payload.model} · ${effortLabel(r.payload.effort)}`,'meta');user.append(meta);box.append(user);
     const answer=el('article',undefined,'message assistant');
     answer.dataset.status=r.status;
     const waiting=(r.questions||[]).some(q=>q.status==='pending');
@@ -153,8 +168,7 @@ async function refresh(){
   const catalog=JSON.stringify(d.models);
   if(state.catalog!==catalog){
     state.catalog=catalog;
-    selectOptions($('#model'),d.models.length?d.models.map(m=>[m.id,m.name]):[['','暂无模型']],$('#model').value);
-    refreshEfforts();
+    picker.setModels(d.models);
   }
   if(!state.notificationDirty&&!state.notificationSaving&&d.notification.version>=(state.notificationVersion??0)){$('#email').value=d.notification.email;$('#notify').checked=d.notification.enabled;state.notificationVersion=d.notification.version;}
   $('#email-options').replaceChildren(...d.emails.map(email=>{const o=el('option');o.value=email;return o;}));
@@ -213,13 +227,13 @@ $('#composer').onsubmit=async e=>{
       $('#chat-title').textContent=state.current.title;$('#export').disabled=false;
       saveDraft();drafts.removeItem('draft:new:'+state.scope);
     }
-    const payload={id:state.requestId||crypto.randomUUID(),conversationId:state.current.id,text,model:$('#model').value,effort:$('#effort').value,notify:$('#notify').checked,email:$('#notify').checked?$('#email').value.trim():'',attachmentIds:state.files.map(f=>f.id)};
+    const payload={id:state.requestId||crypto.randomUUID(),conversationId:state.current.id,text,...picker.selection,notify:$('#notify').checked,email:$('#notify').checked?$('#email').value.trim():'',attachmentIds:state.files.map(f=>f.id)};
     state.requestId=payload.id;saveDraft();await api('/api/requests',payload);
     $('#message').value='';state.files=[];state.requestId=null;renderFiles();resizeInput();saveDraft();
     await refresh();$('#messages').scrollTop=$('#messages').scrollHeight;
   }catch(error){toast(error.message);}finally{setBusy(false);$('#message').focus();}
 };
-$('#message').addEventListener('input',()=>{state.requestId=null;resizeInput();saveDraft();});$('#model').onchange=()=>{state.requestId=null;refreshEfforts();saveDraft();};$('#effort').onchange=()=>{state.requestId=null;saveDraft();};
+$('#message').addEventListener('input',()=>{state.requestId=null;resizeInput();saveDraft();});
 $('#message').onkeydown=e=>{
   if(e.key!=='Enter'||e.shiftKey||e.isComposing||e.keyCode===229)return;
   if(window.matchMedia('(pointer:coarse)').matches && !e.metaKey && !e.ctrlKey)return;

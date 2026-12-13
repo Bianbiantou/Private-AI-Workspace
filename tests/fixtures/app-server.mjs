@@ -37,7 +37,13 @@ for await (const line of createInterface({input: process.stdin})) {
     else ok({account: {type: 'chatgpt', email: 'private@example.org'}});
   } else if (method === 'model/list') {
     const model = {model: 'test-model', displayName: 'Test', supportedReasoningEfforts: [{reasoningEffort: 'medium'}], defaultReasoningEffort: 'medium'};
-    ok({data: [model]});
+    if (mode.startsWith('astra-')) {
+      assert.equal(p.includeHidden, true);
+      const previous = {...model,model:'gpt-6.2-astra',isDefault:true};
+      const astra = {...model,model:'gpt-6.3-astra',hidden:mode === 'astra-hidden',isDefault:false};
+      if (!p.cursor) ok({data:[previous],nextCursor:'more'});
+      else ok({data:mode === 'astra-legacy' ? [] : [astra]});
+    } else ok({data: [model]});
     if (challenge) send({id: challenge, result: {account: {type: 'chatgpt'}}});
   } else if (method === 'thread/start' || method === 'thread/resume') {
     assert.equal(p.approvalPolicy, 'never');
@@ -53,6 +59,10 @@ for await (const line of createInterface({input: process.stdin})) {
   } else if (method === 'turn/start') {
     assert.equal(p.input[0].type, 'text');
     assert.equal(p.threadId, 'thread');
+    if (mode === 'astra-legacy') {
+      assert.equal(p.model,'gpt-6.3-astra');
+      assert.equal(p.effort,['ultra','persistent'][n]);
+    }
     if (mode === 'lost') process.exit(1);
     const turnId = 'turn-' + ++n;
     const threadId = p.threadId;

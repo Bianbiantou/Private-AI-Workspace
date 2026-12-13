@@ -40,6 +40,68 @@ export function resizeInput(input) {
   if (input.value) input.style.height = input.scrollHeight + 'px';
 }
 
+const effortLabels = {low:'低',medium:'中',high:'高',xhigh:'很高',max:'Max',ultra:'Ultra',persistent:'Persistent'};
+export const effortLabel = value => effortLabels[value] || value;
+
+// Codex accepts one effort per turn. Keep the ordinary choice in the draft
+// while Persistent overrides it, so switching back never loses the selection.
+export function setupModelPicker(model, effort, toggle, onChange) {
+  let models = [], pending;
+  const persistent = () => toggle.getAttribute('aria-checked') === 'true';
+  function syncDisabled() {
+    toggle.disabled = model.disabled || !effort.options.length;
+    effort.disabled = model.disabled || persistent();
+  }
+  function setPersistent(enabled) {
+    toggle.setAttribute('aria-checked', String(!toggle.hidden && enabled));
+    syncDisabled();
+  }
+  function fill(select, options, value) {
+    select.replaceChildren(...options.map(([value,textContent]) =>
+      Object.assign(document.createElement('option'), {value,textContent})));
+    if (options.some(([id]) => id === value)) select.value = value;
+  }
+  function showEfforts(preferred, enabled) {
+    const selected = models.find(item => item.id === model.value);
+    const levels = selected?.efforts || [];
+    const normal = levels.filter(value => value !== 'persistent');
+    fill(effort, normal.map(value => [value,effortLabel(value)]),
+      normal.includes(preferred) ? preferred : selected?.defaultEffort);
+    toggle.hidden = !levels.includes('persistent');
+    setPersistent(enabled || !normal.length);
+  }
+  model.onchange = () => { showEfforts(effort.value, false); onChange(); };
+  effort.onchange = onChange;
+  toggle.onclick = () => { setPersistent(!persistent()); onChange(); };
+  return {
+    setModels(catalog, placeholder = '暂无模型') {
+      const previous = this.draft;
+      models = catalog;
+      fill(model, models.length ? models.map(item => [item.id,item.name]) : [['',placeholder]],
+        models.find(item => item.isDefault)?.id);
+      this.restore(previous);
+    },
+    set disabled(value) {
+      model.disabled = value;
+      syncDisabled();
+    },
+    get selection() {
+      return {model:model.value, effort:persistent() ? 'persistent' : effort.value};
+    },
+    get draft() {
+      return pending || {...this.selection, ...(persistent() && {baseEffort:effort.value})};
+    },
+    restore({model:id, effort:level, baseEffort} = {}) {
+      // The initial catalog can arrive after the personal draft is loaded.
+      pending = !models.length && id ? {model:id,effort:level,baseEffort} : null;
+      const selected = models.find(item => item.id === id);
+      if (selected) model.value = selected.id;
+      showEfforts(baseEffort || level || effort.value, !!selected && level === 'persistent');
+      return !!pending || (!!selected && this.selection.effort === level);
+    }
+  };
+}
+
 export function setupChat({newChat, onSearch}) {
   const root = document.querySelector('.chat-layout');
   const $ = selector => root.querySelector(selector);

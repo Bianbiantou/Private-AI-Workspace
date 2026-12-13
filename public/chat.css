@@ -192,6 +192,21 @@
 .effort-picker:after {width:6px;height:6px;right:13px;top:calc(50% - 4px)}
 .effort-picker:has(:focus-visible) {outline:3px solid var(--stroke)}
 .effort-picker select:focus-visible {outline:none}
+.effort-picker:has(~ .persistent-toggle[aria-checked=true]) {opacity:.5}
+.effort-picker select:disabled {cursor:default}
+.persistent-toggle {
+  position:relative;flex:none;height:38px;padding:0 11px 0 44px;border-radius:24px;
+  font-size:13px;font-weight:510;color:var(--body);
+}
+.persistent-toggle:hover:not(:disabled) {background:var(--tint)}
+.persistent-toggle:before,.persistent-toggle:after {
+  content:"";position:absolute;top:50%;left:9px;translate:0 -50%;border-radius:20px;
+}
+.persistent-toggle:before {width:28px;height:17px;background:var(--muted)}
+.persistent-toggle:after {left:12px;width:11px;height:11px;background:var(--surface)}
+.composer .persistent-toggle[aria-checked=true] {color:var(--accent-ink);background:var(--wash)}
+.persistent-toggle[aria-checked=true]:before {background:var(--accent)}
+.persistent-toggle[aria-checked=true]:after {left:23px}
 #add-file,.send {
   flex:none;display:grid;place-items:center;width:39px;height:39px;border-radius:50%;
 }
@@ -300,6 +315,23 @@
 }
 @media (max-width:540px) {
   .starters {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:min(272px,90%);margin-inline:auto}
+  .effort-picker:has(~ .persistent-toggle:not([hidden])) span {display:none}
+  .effort-picker:has(~ .persistent-toggle:not([hidden])) select {padding-left:34px}
+  .compose-toolbar:has(.persistent-toggle:not([hidden])) {gap:4px}
+  .persistent-toggle {padding-right:7px;padding-left:40px}
+}
+@media (max-width:415px) {
+  .composer .effort-picker:has(~ .persistent-toggle:not([hidden])) svg {display:none}
+  .composer .effort-picker:has(~ .persistent-toggle:not([hidden])) select {padding:0 21px 0 6px}
+  .effort-picker:has(~ .persistent-toggle:not([hidden])):after {right:8px}
+  .persistent-toggle:not([hidden]) ~ #chat-stop {
+    width:36px;height:36px;padding:0;justify-content:center;font-size:0;flex:none;
+  }
+}
+@media (max-width:365px) {
+  .compose-toolbar:has(#chat-stop:not([hidden])) .persistent-toggle {padding:0 6px;font-size:12px}
+  .compose-toolbar:has(#chat-stop:not([hidden])) .persistent-toggle:before,
+  .compose-toolbar:has(#chat-stop:not([hidden])) .persistent-toggle:after {display:none}
 }
 @media (pointer:coarse) {
   #sidebar kbd {display:none}

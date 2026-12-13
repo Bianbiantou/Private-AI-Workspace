@@ -1,11 +1,10 @@
-import {setupChat, resizeInput, copyReply} from './chat.js';
+import {setupChat, setupModelPicker, effortLabel, resizeInput, copyReply} from './chat.js';
 import {showRecovery} from './recovery.js';
 import {drawQR} from './qr.js';
 import {setupInsights, imageButton, deltaLabel} from './insights.js';
 import {setupReader} from './reader.js';
 const $ = id => document.getElementById(id);
 const states = {queued:'排队中',running:'处理中',completed:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
-const efforts = {low:'低',medium:'中',high:'高',xhigh:'很高',max:'最高',ultra:'极高'};
 const active = job => ['running','queued'].includes(job.status);
 const dates = new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
 const date = ms => dates.format(new Date(ms));
@@ -243,19 +242,9 @@ async function drawReply(text, status, assets = {}) {
   } catch { return el('pre',text,'plain-reply'); }
 }
 const attachFiles = setupReader(api,drawReply);
-function fillSelect(node, items, current) {
-  node.replaceChildren(...items.map(([value,label]) => {
-    const option = el('option',label);
-    option.value = value;
-    return option;
-  }));
-  node.value = items.some(([value]) => value === current) ? current : (items[0]?.[0] || '');
-}
-function chatEfforts() {
-  const models = state.chatCatalog?.models || [];
-  const model = models.find(item => item.id === $('chat-model').value);
-  fillSelect($('chat-effort'), (model?.efforts || []).map(item => [item, efforts[item] || item]), $('chat-effort').value || model?.defaultEffort);
-}
+const picker = setupModelPicker($('chat-model'), $('chat-effort'), $('chat-persistent'), () => {
+  state.chatRequest = null;
+});
 // Member drafts stay in this page, separate from personal localStorage drafts.
 const chatDrafts = new Map();
 const chatUI = setupChat({newChat:() => chooseChat(null), onSearch:listConversations});
@@ -323,7 +312,7 @@ function updateChatInput() {
   $('chat-send').title = state.creating ? '生成图片' : '发送';
   $('chat-send').setAttribute('aria-label',$('chat-send').title);
   input.readOnly = busy;
-  $('chat-model').disabled = $('chat-effort').disabled = busy || !state.chatCatalog?.models?.length;
+  picker.disabled = busy || !state.chatCatalog?.models?.length;
   resizeInput(input);
 }
 function chooseChat(item) {
@@ -335,20 +324,13 @@ function chooseChat(item) {
   if (state.chatId !== next) {
     if (input.value) chatDrafts.set(state.chatId,{
       text:input.value, request:state.chatRequest, imageRatio:state.creating ? $('image-ratio').value : null,
-      model:$('chat-model').value, effort:$('chat-effort').value
+      ...picker.draft
     });
     else chatDrafts.delete(state.chatId);
     const draft = chatDrafts.get(next);
     input.value = draft?.text ?? '';
     imageMode(!!draft?.imageRatio,draft?.imageRatio || 'auto');
-    const model = state.chatCatalog?.models?.find(row => row.id === draft?.model);
-    state.chatRequest = null;
-    if (model?.efforts.includes(draft.effort)) {
-      $('chat-model').value = draft.model;
-      chatEfforts();
-      $('chat-effort').value = draft.effort;
-      state.chatRequest = draft.request;
-    }
+    state.chatRequest = picker.restore(draft) ? draft.request : null;
     state.chatId = next;
     state.conversation = null;
     state.painted = [];
@@ -395,11 +377,10 @@ async function paintChat(overview, detail) {
   const catalog = JSON.stringify(overview.models || []);
   // Preserve the user's model and effort while a disconnected catalog is empty.
   if (!connected && !state.chatModels) {
-    fillSelect($('chat-model'),[['',checking ? '正在连接 Codex…' : '暂无模型']]);
+    picker.setModels([],checking ? '正在连接 Codex…' : '暂无模型');
   } else if (connected && catalog !== state.chatModels) {
     state.chatModels = catalog;
-    fillSelect($('chat-model'), overview.models.map(item => [item.id, item.name]), $('chat-model').value || overview.models.find(item => item.isDefault)?.id);
-    chatEfforts();
+    picker.setModels(overview.models);
   }
   listConversations();
   $('chat-title').textContent = detail?.conversation.title || '新对话';
@@ -433,7 +414,7 @@ async function paintChat(overview, detail) {
   if (!keep && detail?.truncated) fragment.append(el('p','只显示最近 200 条消息。','subtle'));
   for (const message of messages.slice(keep)) {
     const mine = el('article','','message user');
-    mine.append(el('pre', message.text), el('div', date(message.created) + ' · ' + message.model + ' · ' + (efforts[message.effort] || message.effort), 'meta'));
+    mine.append(el('pre', message.text), el('div', date(message.created) + ' · ' + message.model + ' · ' + effortLabel(message.effort), 'meta'));
     const reply = el('article','','message assistant');
     reply.dataset.status = message.status;
     reply.append(el('div','Codex · ' + (message.imageRatio && message.status === 'running' ? '正在生成图片…' : states[message.status]),'role'));
@@ -542,8 +523,6 @@ async function refresh(reconnect = false) {
     }
   }
 }
-$('chat-model').onchange = () => { state.chatRequest = null; chatEfforts(); };
-$('chat-effort').onchange = () => { state.chatRequest = null; };
 $('chat-input').oninput = () => { state.chatRequest = null; updateChatInput(); };
 $('chat-input').onkeydown = event => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
@@ -569,7 +548,7 @@ $('chat-form').onsubmit = async event => {
     state.chatRequest ??= crypto.randomUUID();
     await api('chats/send',{id:state.chatRequest, conversationId:state.chatId, text,
       ...(state.creating && {imageRatio:$('image-ratio').value}),
-      model:$('chat-model').value, effort:$('chat-effort').value});
+      ...picker.selection});
     if (state.expired) return;
     $('chat-input').value = '';
     chatDrafts.delete(state.chatId);

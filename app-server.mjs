@@ -1,4 +1,5 @@
 import {spawn} from 'node:child_process';
+import {visibleModels} from './models.mjs';
 
 const terminal = new Set(['completed', 'interrupted', 'failed']);
 const maxLine = 32 * 1024 * 1024;
@@ -66,7 +67,7 @@ export class AppServer {
   #closed;
   #buffer = '';
 
-  constructor({command = 'codex', args = ['app-server', '--listen', 'stdio://'],
+  constructor({command = process.env.CODEX_APP_RUNTIME_CLI_PATH || 'codex', args = ['app-server', '--listen', 'stdio://'],
                cwd, rpcTimeout = 30000, turnTimeout = 600000} = {}) {
     if (process.getuid?.() === 0) throw new Error('请使用非 root 用户运行 Codex。');
     this.rpcTimeout = rpcTimeout;
@@ -200,10 +201,11 @@ export class AppServer {
     const models = [], seen = new Set();
     let cursor;
     do {
-      const page = await this.#rpc('model/list', {cursor, limit: 50});
+      const page = await this.#rpc('model/list', {cursor, limit: 50, includeHidden: true});
       for (const m of page.data) {
-        if (!m.hidden && m.supportedReasoningEfforts.length) models.push({
-          id: m.model, name: m.displayName, efforts: m.supportedReasoningEfforts.map(e => e.reasoningEffort),
+        models.push({
+          id: m.model, name: m.displayName, hidden: m.hidden,
+          efforts: m.supportedReasoningEfforts?.map(e => e.reasoningEffort),
           defaultEffort: m.defaultReasoningEffort, isDefault: m.isDefault
         });
       }
@@ -211,7 +213,7 @@ export class AppServer {
       if (cursor && seen.has(cursor)) throw new Error('模型分页游标重复。');
       seen.add(cursor);
     } while (cursor);
-    return models.sort((a,b) => Number(b.isDefault) - Number(a.isDefault));
+    return visibleModels(models.sort((a,b) => Number(b.isDefault) - Number(a.isDefault)));
   }
 
   async thread({cwd, threadId, model, writable = false, chat = false}) {

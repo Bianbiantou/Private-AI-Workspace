@@ -31,6 +31,23 @@ test('JSONL 握手、并行请求乱序应答、登录状态脱敏', async t => 
   assert.deepEqual(models[0].efforts, ['medium']);
 });
 
+test('旧目录补充 GPT-6.3-Astra，分页返回的原生选项和隐藏标记优先', async t => {
+  const legacy = await session(t, 'astra-legacy');
+  const models = await legacy.models();
+  assert.deepEqual(models.map(m => m.id), ['gpt-6.2-astra','gpt-6.3-astra']);
+  assert.equal(models[1].defaultEffort, 'medium');
+  assert.deepEqual(models[1].efforts, ['low','medium','high','xhigh','max','ultra','persistent']);
+  for (const effort of ['ultra','persistent']) {
+    const result = await legacy.run({...input,model:models[1].id,effort});
+    assert.equal(result.status, 'completed');
+  }
+  const listed = await session(t, 'astra-listed');
+  const actual = (await listed.models()).filter(m => m.id === 'gpt-6.3-astra');
+  assert.deepEqual(actual.map(m => m.efforts), [['medium']]);
+  const hidden = await session(t, 'astra-hidden');
+  assert.deepEqual((await hidden.models()).map(m => m.id), ['gpt-6.2-astra']);
+});
+
 test('关联早到事件、忽略其他轮次、拒绝审批、优先采用最终回答，支持续聊', async t => {
   const c = await session(t);
   const {id} = await c.thread({cwd: process.cwd()});

@@ -6,12 +6,17 @@ import {createHash} from 'node:crypto';
 import {collectReplyFiles} from './assets.mjs';
 import {Questions} from './questions.mjs';
 import {notificationSettings} from './preferences.mjs';
+import {visibleModels} from './models.mjs';
 
 export function models() {
   const home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex');
   try {
     const cache=JSON.parse(fs.readFileSync(path.join(home,'models_cache.json'),'utf8'));
-    return (cache.models||[]).filter(m=>m.visibility==='list'&&Array.isArray(m.supported_reasoning_levels)).map(m=>({id:m.slug,name:m.display_name,efforts:m.supported_reasoning_levels.map(e=>e.effort),defaultEffort:m.default_reasoning_level}));
+    return visibleModels((cache.models || []).map(m => ({
+      id: m.slug, name: m.display_name, hidden: m.visibility !== 'list',
+      efforts: Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels.map(e => e.effort) : [],
+      defaultEffort: m.default_reasoning_level
+    })));
   } catch {return [];}
 }
 export function marker(id) { return '[工作台请求 ' + id + ']'; }

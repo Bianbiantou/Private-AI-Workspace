@@ -53,7 +53,7 @@ function codexDouble() {
     },
     read: async id => ({id, status:{type:'idle'}}),
     run: async params => {
-      calls.push({kind:'run', text: params.text});
+      calls.push({kind:'run', text: params.text, model:params.model, effort:params.effort});
       params.onStart?.('turn-1');
       params.onUsage?.(40);
       params.onDelta?.('可见回复');
@@ -196,6 +196,28 @@ test('旧额度不再生效，保留可写上下文、文件额度和单条消�
   assert.equal(app.chat.quota(user).today,41);
   assert.match(safeCause(new Error('thread/start 被拒绝 (-32602)')), /无法打开对话/);
   assert.equal(safeCause(new Error('原始密钥 /home/user/.codex')), '对话没有完成，请稍后再试。');
+});
+
+test('成员对话按模型验证并原样转发 Ultra 与 Persistent', async t => {
+  const bridge = codexDouble();
+  const session = await bridge.connect();
+  const previous = await session.models();
+  const astra = {id:'gpt-6.3-astra',name:'GPT-6.3-Astra',efforts:['medium','ultra','persistent']};
+  session.models = async () => [...previous,astra];
+  const {app,base} = await setup(t,bridge.connect);
+  const member = client(base);
+  await member.enroll('admin',app.accounts.setup().code);
+  const conversationId = (await (await member.post('chats')).json()).id;
+  const send = (model,effort) => member.post('chats/send',{id:randomUUID(),conversationId,text:'测试',model,effort});
+  assert.equal((await send(previous[0].id,'persistent')).status,400);
+  for (const effort of ['persistent','ultra']) {
+    assert.equal((await send(astra.id,effort)).status,201);
+    await app.chat.idle();
+    assert.equal(bridge.calls.at(-1).model,astra.id);
+    assert.equal(bridge.calls.at(-1).effort,effort);
+  }
+  const {messages} = await (await member.get('chats/' + conversationId)).json();
+  assert.deepEqual(messages.map(m => m.effort), ['persistent','ultra']);
 });
 
 test('读取登录状态短暂失败后恢复，共用一次连接检查，发送与轮询不重复查询模型', async t => {

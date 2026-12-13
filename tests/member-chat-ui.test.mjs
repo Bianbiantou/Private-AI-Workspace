@@ -24,6 +24,7 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
     box.close = () => { box.open = false; box.onclose?.(); };
   }
   const model = {id:'example',name:'测试模型',efforts:['low','high'],defaultEffort:'high'};
+  const astra = {id:'gpt-6.3-astra',name:'GPT-6.3-Astra',efforts:['medium','ultra','persistent'],defaultEffort:'medium'};
   const conversations = [{id:'old',title:'旧对话'}];
   const article = {id:'chat/article',name:'海边观鸟.md',size:1063,preview:'markdown'};
   const note = {id:'chat/note',name:'笔记.txt',size:100,preview:'text'};
@@ -50,7 +51,7 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
     }
     if (url === '/api/files/chat/note?preview=1') return Response.json({text:'<strong>仅文字</strong>'});
     if (['/api/chats','/api/chats?reconnect=1'].includes(url) && !body) return Response.json({quota,conversations,
-      connection:connected ? {ok:true} : {ok:false,error:'无法读取 Codex 登录状态。'},models:connected ? [model] : []});
+      connection:connected ? {ok:true} : {ok:false,error:'无法读取 Codex 登录状态。'},models:connected ? [model,astra] : []});
     if (url === '/api/chats') {
       conversations.unshift({id:'new',title:'新的提问'});
       return Response.json(conversations[0]);
@@ -76,7 +77,17 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
   const input = $('#chat-input');
   assert.ok($('#chat-send').disabled);
   $('#quick-new').click();
+  const toggle = $('#chat-persistent');
+  assert.equal(toggle.hidden,true);
+  $('#chat-model').value = astra.id;
+  $('#chat-model').onchange();
+  assert.equal(toggle.hidden,false);
+  assert.equal($('#chat-effort').value,'medium');
+  $('#chat-effort').value = 'ultra';
+  $('#chat-effort').onchange();
+  toggle.click();
   $('[data-prompt]').click();
+  assert.equal($('#chat-effort').disabled,true);
   const draft = input.value;
   assert.match(draft,/摘要/);
   assert.equal(key(input,'Enter'),true);
@@ -120,6 +131,10 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
   assert.equal($('#reader-body').textContent,'<strong>仅文字</strong>');
   assert.equal($('#reader-body strong'),null);
   $('#reader-close').click();
+  $('#chat-model').value = model.id;
+  $('#chat-model').onchange();
+  assert.equal(toggle.hidden,true);
+  assert.equal($('#chat-effort').disabled,false);
   $('#chat-effort').value = 'low';
   $('#chat-effort').onchange();
   input.value = '另一份草稿';
@@ -140,6 +155,8 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
   assert.equal(writes.length,0);
   await $('#quick-new').onclick();
   assert.equal(input.value,draft);
+  assert.equal(toggle.getAttribute('aria-checked'),'true');
+  assert.equal($('#chat-effort').value,'ultra');
   assert.equal($('#chat-log').childElementCount,0);
   assert.equal(writes.length,0);
 
@@ -150,13 +167,17 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
   await send();
   assert.deepEqual(writes.map(row => row.url),['/api/chats','/api/chats/send','/api/chats/send']);
   assert.equal(writes[1].body.id,writes[2].body.id);
-  assert.equal(writes[1].body.effort,'high');
+  assert.equal(writes[1].body.model,astra.id);
+  assert.equal(writes[1].body.effort,'persistent');
+  assert.equal(writes[2].body.effort,'persistent');
+  assert.ok(!('baseEffort' in writes[2].body));
   assert.equal(input.value,'');
   assert.equal($('#chat-log').dataset.conversation,'new');
   $('#menu').click();
   await $('#chat-list .conversation:last-child').onclick();
   assert.equal(input.value,'另一份草稿');
   assert.equal($('#chat-effort').value,'low');
+  assert.equal(toggle.hidden,true);
   assert.equal(window.localStorage.length + window.sessionStorage.length,0);
   $('#menu').click();
   await $('[data-view=security]').onclick();
