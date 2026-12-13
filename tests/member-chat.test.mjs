@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID, randomBytes} from 'node:crypto';
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync,readFileSync} from 'node:fs';
+import {linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync,readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -472,4 +472,73 @@ test('生图只接受本线程的可信图像事件，历史、预览和下载�
   await app.chat.idle();
   assert.equal((await messages())[1].status,'failed');
   assert.match((await messages())[1].error,/未收到/);
+});
+
+test('文章标题链接可预览和下载，旧回复首次打开时恢复，文件按消息和成员隔离',async t => {
+  const bridge = codexDouble(), codex = await bridge.connect();
+  const {app,base} = await setup(t,bridge.connect);
+  const owner = client(base), member = client(base);
+  await owner.enroll('owner',app.accounts.setup().code);
+  await member.enroll('member',(await (await owner.post('admin/invite')).json()).code);
+  const conversationId = (await (await member.post('chats')).json()).id;
+  const name = '海边观鸟的行为观察.md';
+  const source = '# 海边观鸟\n\n这是**文章正文**。';
+  const reply = '[《海边观鸟的行为观察》](./' + name + ')\n\n正文约五百字。';
+  let cwd;
+  codex.run = async () => {
+    cwd = bridge.calls.find(c => c.kind === 'thread').cwd;
+    writeFileSync(join(cwd,name),source);
+    writeFileSync(join(cwd,'文章 2.txt'),'普通文本');
+    writeFileSync(join(cwd,'archive.zip'),Buffer.from([1,0,2]));
+    writeFileSync(join(cwd,'..','outside.md'),'其他文件');
+    linkSync(join(cwd,'..','outside.md'),join(cwd,'hard.md'));
+    const sibling = join(cwd,'..','sibling');
+    mkdirSync(sibling);
+    writeFileSync(join(sibling,'outside.md'),'其他对话');
+    symlinkSync(sibling,join(cwd,'linked'),'junction');
+    return {status:'completed',reply:reply+'\n\n[文本](文章%202.txt) [压缩包](archive.zip) [重复](./'+name+
+      ') [父目录](%2e%2e/outside.md) [目录链接](linked/outside.md) [硬链接](hard.md) [无效](%zz) [外部](https://example.com)'};
+  };
+  const sent = await (await member.post('chats/send',{id:randomUUID(),conversationId,text:'文章',model:'gpt-test',effort:'medium'})).json();
+  await app.chat.idle();
+  writeFileSync(join(cwd,name),'原文件已改写');
+  const getMessages = async () => (await (await member.get('chats/'+conversationId)).json()).messages;
+  const [message] = await getMessages();
+  assert.equal(message.id,sent.id);
+  assert.equal(message.status,'completed');
+  assert.doesNotMatch(JSON.stringify(message),/文章正文/);
+  const assets = message.assets;
+  assert.deepEqual(Object.keys(assets),['./'+name,'文章%202.txt','archive.zip']);
+  const article = assets['./'+name];
+  assert.equal(article.preview,'markdown');
+  assert.equal(article.name,name);
+  assert.equal(article.size,Buffer.byteLength(source));
+  const file = 'files/'+article.id;
+  assert.equal((await client(base).get(file)).status,401);
+  assert.equal((await owner.get(file)).status,404);
+  assert.equal((await owner.get(file+'?preview=1')).status,404);
+  assert.equal((await member.get(file+'?preview=1',{headers:{'X-PAW-Session':'wrong'}})).status,401);
+  assert.equal((await member.get('files/chat/'+sent.id)).status,404);
+  assert.equal((await member.get('files/chat/'+name)).status,404);
+  assert.equal((await (await member.get(file+'?preview=1')).json()).text,source);
+  const download = await member.get(file+'?download=1');
+  assert.equal(download.headers.get('content-disposition'),"attachment; filename*=UTF-8''"+encodeURIComponent(name));
+  assert.equal(download.headers.get('content-type'),'application/octet-stream');
+  assert.equal(download.headers.get('cache-control'),'no-store');
+  assert.equal(await download.text(),source);
+  assert.equal(assets['文章%202.txt'].preview,'text');
+  assert.equal(assets['archive.zip'].preview,null);
+  assert.equal((await member.get('files/'+assets['archive.zip'].id+'?preview=1')).status,415);
+  assert.doesNotMatch(await (await owner.get('admin/dashboard')).text(),/观鸟|文章正文/);
+
+  // Reproduce an old server that persisted only the raw Markdown answer.
+  app.chat.db.prepare('DELETE FROM chat_files WHERE message_id=?').run(sent.id);
+  app.chat.db.prepare('UPDATE messages SET assets=NULL,reply=? WHERE id=?').run(reply,sent.id);
+  const [legacy] = await getMessages();
+  const recovered = legacy.assets['./'+name];
+  assert.ok(recovered);
+  assert.equal((await (await member.get('files/'+recovered.id+'?preview=1')).json()).text,'原文件已改写');
+  rmSync(join(cwd,name));
+  assert.deepEqual((await getMessages())[0].assets,legacy.assets);
+  assert.equal(app.chat.db.prepare('SELECT count(*) AS n FROM chat_files').get().n,1);
 });

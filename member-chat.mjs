@@ -8,13 +8,14 @@ import {validId} from './jobs.mjs';
 import {AppServer} from './app-server.mjs';
 import {codexWindows, LimitSampler, migrateChat, todayStart, usageReport, weeklyChange} from './chat-usage.mjs';
 import {generatedImage, imageHistory, imagePrompt, ratios} from './chat-images.mjs';
+import {chatFile, initChatFiles, maxReplyBytes, snapshotLinks} from './chat-files.mjs';
 
 const queueDefault = 2;
 const catalogLifetime = 60_000;
 const open = "status IN ('queued','running')";
 
 export function memberPrompt(text) {
-  return '请在当前目录处理任务，交付文件时使用 Markdown 相对路径链接。需要澄清请在回复中提问。\n\n' + text;
+  return '请在当前目录处理任务。写文章等文字任务默认在回复中给出完整正文，除非用户指定只交付文件。交付文件时使用 Markdown 相对路径链接。需要澄清请在回复中提问。\n\n' + text;
 }
 
 export function connectMemberCodex(options = {}) {
@@ -74,7 +75,7 @@ export class MemberChat {
     this.workspaces = join(root, 'chat-workspaces');
     mkdirSync(this.workspaces, {recursive: true, mode: 0o700});
     if (lstatSync(this.workspaces).isSymbolicLink()) throw new Error('对话目录无效。');
-    this.workspaceRoot = realpathSync(this.workspaces);
+    this.workspaceRoot = realpathSync.native(this.workspaces);
     this.lock = new DatabaseSync(join(root, 'chat.lock.sqlite'));
     try {
       this.lock.exec('BEGIN EXCLUSIVE');
@@ -95,7 +96,10 @@ export class MemberChat {
         );
         CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_id, created);
       `);
-      this.#transaction(() => migrateChat(this.db));
+      this.#transaction(() => {
+        migrateChat(this.db);
+        initChatFiles(this.db);
+      });
       this.db.prepare(`UPDATE messages SET status='interrupted', ended=?, error='服务已中断，请再发送一次。' WHERE status='running'`).run(now());
     } catch (error) {
       this.db?.close();
@@ -122,7 +126,8 @@ export class MemberChat {
       id: row.id, conversationId: row.conversation_id, status: row.status, text: row.text,
       reply: row.reply, model: row.model, effort: row.effort, error: row.error,
       created: row.created, ended: row.ended, tokens: row.tokens, weekDelta: row.week_delta,
-      imageRatio: row.image_ratio, hasImage: Boolean(row.has_image)
+      imageRatio: row.image_ratio, hasImage: Boolean(row.has_image),
+      assets: row.assets ? JSON.parse(row.assets) : {}
     };
   }
   #directory(userId, conversationId) {
@@ -164,6 +169,9 @@ export class MemberChat {
   }
   images(user) {
     return imageHistory(this.db,user.id);
+  }
+  file(user,id,preview = false) {
+    return chatFile(this.db,user.id,id,preview);
   }
   image(user, id) {
     const image = this.db.prepare(`SELECT mime,content FROM chat_images i JOIN messages m ON i.message_id=m.id
@@ -254,12 +262,18 @@ export class MemberChat {
       sum(week_delta) FILTER (WHERE week_reset>:now) AS weekDelta,
       count(week_delta) FILTER (WHERE week_reset>:now) AS sampled
       FROM messages WHERE conversation_id=? AND user_id=?`).get({now:this.now()},id,user.id);
-    const messages = this.db.prepare(`SELECT id,conversation_id,status,text,reply,model,effort,error,created,ended,
+    const messages = this.db.prepare(`SELECT id,conversation_id,status,text,reply,model,effort,error,created,ended,assets,
       tokens,week_delta,image_ratio,EXISTS(SELECT 1 FROM chat_images WHERE message_id=messages.id) AS has_image
-      FROM messages WHERE conversation_id=? AND user_id=? ORDER BY rowid DESC LIMIT 200`).all(id, user.id)
-      .reverse().map(row => this.#publicMessage(row));
+      FROM messages WHERE conversation_id=? AND user_id=? ORDER BY rowid DESC LIMIT 200`).all(id, user.id);
+    const budget = {remaining:maxReplyBytes};
+    for (const row of messages) {
+      if (row.status !== 'completed' || row.assets != null || !row.reply.includes('[')) continue;
+      const cwd = join(this.workspaceRoot,user.id,id);
+      row.assets = this.#transaction(() => snapshotLinks(this.db,row.id,cwd,row.reply,budget));
+      if (!row.assets) break;
+    }
     return {conversation: {...this.#publicConversation(conversation), ...summary, tokens:conversation.tokens},
-      messages, truncated: summary.messages > messages.length, quota: this.quota(user)};
+      messages: messages.reverse().map(row => this.#publicMessage(row)), truncated: summary.messages > messages.length, quota: this.quota(user)};
   }
   create(user) {
     const id = randomUUID(), now = this.now();
@@ -398,6 +412,7 @@ export class MemberChat {
           if (status === 'completed' && image) {
             this.db.prepare('INSERT INTO chat_images(message_id,mime,content) VALUES(?,?,?)').run(row.id,image.mime,image.content);
           }
+          if (status === 'completed') snapshotLinks(this.db,row.id,cwd,reply);
           this.#finish(row.id, status, error, reply);
         });
       }

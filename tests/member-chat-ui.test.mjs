@@ -25,6 +25,9 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
   }
   const model = {id:'example',name:'测试模型',efforts:['low','high'],defaultEffort:'high'};
   const conversations = [{id:'old',title:'旧对话'}];
+  const article = {id:'chat/article',name:'海边观鸟.md',size:1063,preview:'markdown'};
+  const note = {id:'chat/note',name:'笔记.txt',size:100,preview:'text'};
+  const assets = {'./海边观鸟.md':article,'笔记.txt':note};
   const writes = [];
   let connected = true;
   globalThis.fetch = async (url, options={}) => {
@@ -41,6 +44,11 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
         conversations:[{id:'old',title:'旧对话',models:'example',...total}]});
     }
     if (url === '/api/images') return Response.json([{id:'art',conversationId:'old',title:'旧对话',caption:'画面'}]);
+    if (url === '/api/files/chat/article?preview=1') {
+      assert.equal(options.headers['X-PAW-Session'],'s');
+      return Response.json({text:'# 文章标题\n\n读到**正文**。\n\n<script>alert(1)</script>'});
+    }
+    if (url === '/api/files/chat/note?preview=1') return Response.json({text:'<strong>仅文字</strong>'});
     if (['/api/chats','/api/chats?reconnect=1'].includes(url) && !body) return Response.json({quota,conversations,
       connection:connected ? {ok:true} : {ok:false,error:'无法读取 Codex 登录状态。'},models:connected ? [model] : []});
     if (url === '/api/chats') {
@@ -54,7 +62,9 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
     const item = conversations.find(row => url === '/api/chats/'+row.id);
     assert.ok(item,url);
     return Response.json({conversation:{...item,messages:1,weekDelta:1,sampled:1}, messages:[{id:'art',created:Date.now(),
-      status:'completed',model:model.id,effort:'high',text:item.title,reply:'**答复**',tokens:8500,weekDelta:1,hasImage:true}]});
+      status:'completed',model:model.id,effort:'high',text:item.title,assets,
+      reply:'**答复** [《海边观鸟》](./海边观鸟.md) [笔记](笔记.txt) [其他](missing.md)',
+      tokens:8500,weekDelta:1,hasImage:true}]});
   };
   const key = (element,key,options={}) => element.dispatchEvent(new window.KeyboardEvent('keydown',
     {key,bubbles:true,cancelable:true,...options}));
@@ -82,6 +92,34 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
   assert.equal($('.chat-shell').inert,false);
   assert.equal(input.value,'');
   assert.equal($('#chat-log strong').textContent,'答复');
+  const title = $('#chat-log .markdown a');
+  assert.equal(title.getAttribute('href'),'/api/files/chat/article?download=1');
+  assert.equal(title.hasAttribute('download'),false);
+  assert.equal(document.querySelectorAll('.reply-attachment').length,2);
+  assert.match($('#chat-log').textContent,/有链接无法打开/);
+  assert.equal($('.attachment-download').getAttribute('href'),title.getAttribute('href'));
+  const read = async link => {
+    const click = new window.MouseEvent('click',{cancelable:true});
+    await link.onclick(click);
+    assert.ok(click.defaultPrevented);
+    assert.ok($('#reader').open);
+  };
+  await read(title);
+  assert.equal($('#reader-name').textContent,article.name);
+  assert.equal($('#reader-body h1').textContent,'文章标题');
+  assert.equal($('#reader-body strong').textContent,'正文');
+  assert.equal($('#reader-body script'),null);
+  assert.equal($('#reader-download').getAttribute('href'),title.getAttribute('href'));
+  let copied;
+  Object.defineProperty(window.navigator,'clipboard',{value:{writeText:async text => { copied=text; }}});
+  await $('#reader-copy').onclick();
+  assert.match(copied,/读到正文/);
+  $('#reader-close').click();
+  assert.equal($('#reader-body').textContent,'');
+  await read(document.querySelectorAll('.attachment-open')[1]);
+  assert.equal($('#reader-body').textContent,'<strong>仅文字</strong>');
+  assert.equal($('#reader-body strong'),null);
+  $('#reader-close').click();
   $('#chat-effort').value = 'low';
   $('#chat-effort').onchange();
   input.value = '另一份草稿';

@@ -2,6 +2,7 @@ import {setupChat, resizeInput, copyReply} from './chat.js';
 import {showRecovery} from './recovery.js';
 import {drawQR} from './qr.js';
 import {setupInsights, imageButton, deltaLabel} from './insights.js';
+import {setupReader} from './reader.js';
 const $ = id => document.getElementById(id);
 const states = {queued:'排队中',running:'处理中',completed:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
 const efforts = {low:'低',medium:'中',high:'高',xhigh:'很高',max:'最高',ultra:'极高'};
@@ -233,14 +234,15 @@ $('password-form').onsubmit = async event => {
 $('logout').onclick = () => perform($('logout'),async () => { await api('logout',{}); leave(); });
 
 let markdown;
-async function drawReply(text, status) {
+async function drawReply(text, status, assets = {}) {
   if (!text) return el('p', status === 'queued' || status === 'running' ? '正在回复…' : '没有文字回复。','subtle');
   try {
     markdown ??= import('./rich.js');
     const {renderMarkdown} = await markdown;
-    return renderMarkdown(text,{});
+    return renderMarkdown(text,Object.assign(Object.create(null),assets));
   } catch { return el('pre',text,'plain-reply'); }
 }
+const attachFiles = setupReader(api,drawReply);
 function fillSelect(node, items, current) {
   node.replaceChildren(...items.map(([value,label]) => {
     const option = el('option',label);
@@ -422,7 +424,8 @@ async function paintChat(overview, detail) {
   if (!switched && state.truncated === detail?.truncated) {
     while (keep < messages.length) {
       const old = previous[keep], next = messages[keep];
-      if (!old?.id || old.id !== next.id || active(old) || old.weekDelta !== next.weekDelta) break;
+      if (!old?.id || old.id !== next.id || active(old) || old.weekDelta !== next.weekDelta ||
+          JSON.stringify(old.assets) !== JSON.stringify(next.assets)) break;
       keep++;
     }
   }
@@ -435,7 +438,10 @@ async function paintChat(overview, detail) {
     reply.dataset.status = message.status;
     reply.append(el('div','Codex · ' + (message.imageRatio && message.status === 'running' ? '正在生成图片…' : states[message.status]),'role'));
     if (message.hasImage) reply.append(imageButton(message));
-    if (message.reply || (!message.hasImage && !message.error && !message.imageRatio)) reply.append(await drawReply(message.reply, message.status));
+    if (message.reply || (!message.hasImage && !message.error && !message.imageRatio)) {
+      reply.append(await drawReply(message.reply, message.status, message.assets));
+      if (message.status === 'completed') attachFiles(reply,message.assets);
+    }
     if (message.error) reply.append(el('p',message.error,'meta'));
     const usage = [];
     if (message.tokens != null) usage.push(message.tokens.toLocaleString('zh-CN') + ' Token');

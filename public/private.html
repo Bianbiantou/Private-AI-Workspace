@@ -160,6 +160,28 @@
     </section>
     <p class="error" id="page-error" role="alert"></p>
   </main>
+  <template id="reply-attachment">
+    <div class="reply-attachment">
+      <a class="attachment-open">
+        <svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Zm0 0v7h7M8 13h8m-8 4h5"/></svg>
+        <span><strong></strong><small></small></span>
+      </a>
+      <a class="icon-btn attachment-download" title="下载原文件" download>
+        <svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+      </a>
+    </div>
+  </template>
+  <dialog id="reader" aria-labelledby="reader-name">
+    <header>
+      <strong id="reader-name"></strong>
+      <button type="button" class="icon-btn" id="reader-close" aria-label="关闭正文">×</button>
+    </header>
+    <article id="reader-body" tabindex="0" aria-live="polite"></article>
+    <footer>
+      <button type="button" class="outline compact" id="reader-copy">复制正文</button>
+      <a class="primary compact" id="reader-download" download>下载原文件</a>
+    </footer>
+  </dialog>
   <dialog id="explore" aria-labelledby="explore-title">
     <header><h2 id="explore-title"></h2>
       <div id="range" hidden aria-label="统计范围" role="group"><button data-days="7">7 天</button><button data-days="30">30 天</button></div>

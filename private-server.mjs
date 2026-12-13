@@ -13,7 +13,7 @@ import {checkServe, validateOrigin} from './tailnet.mjs';
 
 const root = import.meta.dirname;
 const files = new Map([
-  ['/insights.js','text/javascript'], ['/studio.css','text/css'],
+  ['/insights.js','text/javascript'], ['/reader.js','text/javascript'], ['/studio.css','text/css'],
   ['/chat.js','text/javascript'], ['/chat.css','text/css'], ['/companion.svg','image/svg+xml'],
   ['/design.css','text/css'], ['/appearance.js','text/javascript'],
   ['/identity.js','text/javascript'], ['/fold.js','text/javascript'],
@@ -194,6 +194,19 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
           res.writeHead(200,{'Content-Type':mime,'Content-Length':content.length,
             'Content-Disposition':disposition + '; filename="PAW-' + id + '.' + mime.slice(6) + '"'});
           return res.end(content);
+        }
+        if (path.startsWith('/api/files/chat/')) {
+          const id = path.slice('/api/files/chat/'.length);
+          if (!validId(id)) missing();
+          if (url.searchParams.has('preview')) {
+            check(same(session.sessionId,req.headers['x-paw-session']),expired,401);
+            return json(res,chat.file(session,id,true));
+          }
+          const file = chat.file(session,id);
+          const name = encodeURIComponent(file.name).replace(/'/g,'%27');
+          res.writeHead(200,{'Content-Disposition':"attachment; filename*=UTF-8''" + name,
+            'Content-Type':'application/octet-stream','Content-Length':file.content.length});
+          return res.end(file.content);
         }
         if (path.startsWith('/api/files/')) {
           const id = path.slice('/api/files/'.length);

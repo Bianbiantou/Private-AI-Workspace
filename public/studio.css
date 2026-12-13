@@ -54,6 +54,46 @@
 #preview img {display:block;max-width:100%;max-height:78dvh;border-radius:14px;margin:auto;object-fit:contain}
 #preview>div {display:flex;justify-content:center;gap:12px;padding:12px 0 2px}
 
+/* Keep article controls in reach even on a long phone scroll. */
+.reply-attachment {
+  display:flex;gap:6px;align-items:center;width:min(100%,430px);margin:14px 0;
+  border:1px solid var(--rule);border-radius:16px;background:var(--field);padding-right:8px;
+}
+.reply-attachment a {color:var(--text);text-decoration:none}
+.attachment-open {display:flex;align-items:center;gap:12px;flex:1;min-width:0;padding:13px}
+.attachment-open span {min-width:0}
+.attachment-open strong,.attachment-open small {display:block;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.attachment-open strong {font-size:14px;font-weight:550}
+.attachment-open small {margin-top:4px;font-size:12px;color:var(--muted)}
+.attachment-open .line-icon {color:var(--accent-ink);background:var(--wash);width:40px;height:44px;border-radius:10px;padding:8px}
+.reply-attachment:has(.attachment-open:hover) {background:var(--tint)}
+.reply-attachment .attachment-download {width:42px;height:42px}
+#reader {
+  padding:0;overflow:hidden;width:min(760px,100% - 36px);max-height:90dvh;
+  --reader-edge:24px;
+}
+#reader[open] {display:flex;flex-direction:column}
+#reader header,#reader footer {display:flex;align-items:center;gap:10px;padding:14px var(--reader-edge);flex:none}
+#reader header {justify-content:space-between;border-bottom:1px solid var(--border)}
+#reader-name {font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#reader-close {font-size:24px;margin-right:-8px;color:var(--muted)}
+#reader-body {
+  min-height:100px;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;
+  padding:28px clamp(22px,5vw,52px) 42px;font-size:16px;line-height:1.9;scrollbar-width:thin;
+}
+#reader-body:focus-visible {outline-offset:-3px}
+#reader footer {justify-content:flex-end;border-top:1px solid var(--border)}
+#reader footer>* {min-height:40px;padding-inline:17px;border-radius:24px}
+@media (max-width:600px) {
+  #reader {
+    --reader-edge:18px;width:100%;height:100dvh;max-height:100dvh;border:0;border-radius:0;
+    padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);
+  }
+  #reader header {padding-block:9px}
+  #reader-body {flex:1;padding:22px var(--reader-edge) 36px}
+  #reader footer>* {flex:1;padding-inline:6px;min-height:44px}
+}
+
 /* Analytics & gallery share a scrollable sheet with fixed navigation. */
 #explore {
   --inset:27px;width:min(710px,100% - 32px);padding:0;overflow:hidden;
