@@ -7,27 +7,42 @@ import {sshClient,sshTarget} from './ssh-target.mjs';
 
 const workspace = resolve(import.meta.dirname,'..');
 export const baseline = '9daf633e5b57b475cfaf0fe79dfeb3d4a805dc75';
+// The member chat release includes the reviewed backend, test fixture and
+// service template. Keep the old bundle prerequisite for earlier installations.
+const memberRelease = 'c1c259bde2061447aec290e6ebee0fa507287cdc';
 const flags = ['-o','StrictHostKeyChecking=yes','-o','ForwardAgent=no','-o','ClearAllForwardings=yes','-o','ConnectTimeout=12'];
 const hash = /^[0-9a-f]{40}$/;
 const filename = /^paw-ui-[0-9a-f-]{36}\.bundle$/;
 
-// Transfer only published Git objects reachable from the UI release. There is no
-// checkout archive, node_modules, credentials or runtime directory in this file.
-export function prepare(repo=workspace) {
-  const git = (...args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8',windowsHide:true}).trim();
-  if (git('branch','--show-current')!=='main' || git('status','--porcelain')) {
-    throw new Error('本机需要位于干净的 main 分支。未更改本机或服务器的文件。');
+// Porcelain v1 with -z keeps Chinese names intact and includes both status
+// columns. Only new, unstaged documentation may be omitted from the update.
+export function checkCheckout(branch,status) {
+  if (branch!=='main') {
+    throw new Error('请先切回本机 main 分支。未发起 SSH 连接。');
   }
+  const blocked=status.split('\0').find(line=>line && !/^\?\? docs\/[^/]+\.md$/i.test(line));
+  if (blocked) {
+    throw new Error('本机存在未提交的改动（'+JSON.stringify(blocked.slice(3))+'）。请用 git status 检查。未发起 SSH 连接。');
+  }
+}
+
+// Build from committed objects only. Local documentation is never staged.
+export function prepare(repo=workspace) {
+  const git = (...args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8',windowsHide:true}).trimEnd();
+  checkCheckout(git('branch','--show-current'),git('status','--porcelain=v1','--untracked-files=all','-z'));
   const tip=git('rev-parse','--verify','HEAD');
   if(!hash.test(tip) || tip===baseline || git('rev-parse','--verify','origin/main')!==tip) {
     throw new Error('请先确认本机版本已发布到 origin/main。');
   }
   git('merge-base','--is-ancestor',baseline,tip);
-  // This updater intentionally cannot install arbitrary dependencies or services.
+  git('merge-base','--is-ancestor',memberRelease,tip);
+  // Only the pinned history includes changes to the service template. Later
+  // updates must still fit the original allowlist, including intermediate commits.
   const allowed = /^(?:public\/[\w.-]+|tests\/[\w.-]+\.test\.mjs|(?:private-server|server|jobs)\.mjs|scripts\/(?:connect\.mjs|open-personal\.mjs|ssh-target\.mjs|update-frontend\.mjs|apply-frontend\.sh)|Update-PAW\.cmd|Open-Personal\.cmd|README\.md|docs\/(?:Accounts|Debian)\.md)$/;
-  const paths=git('log','--no-merges','--format=','--name-only',baseline+'..'+tip).split(/\r?\n/).filter(Boolean);
-  if(paths.some(path=>!allowed.test(path)) || git('rev-list','--merges',baseline+'..'+tip)) {
-    throw new Error('提交范围超出此界面升级包支持的文件。未发起 SSH 连接。');
+  const paths=git('log','--no-merges','--no-renames','--format=','--name-only','-z',memberRelease+'..'+tip).split('\0').filter(Boolean);
+  const unsupported=paths.find(path=>!allowed.test(path));
+  if(unsupported || git('rev-list','--merges',baseline+'..'+tip)) {
+    throw new Error('升级包不支持'+(unsupported ? '文件 '+JSON.stringify(unsupported) : '合并提交')+'。未发起 SSH 连接。');
   }
   const directory=join(repo,'runtime');
   mkdirSync(directory,{recursive:true});
@@ -35,6 +50,7 @@ export function prepare(repo=workspace) {
   const path=join(directory,name);
   try {
     git('bundle','create',path,'HEAD','^'+baseline);
+    git('bundle','verify','--quiet',path);
     if (git('bundle','list-heads',path)!==tip+' HEAD') throw new Error('升级包校验失败。');
     return {tip,directory,name,path};
   } catch(error) {
@@ -54,7 +70,7 @@ export function remoteCommand({name,tip}) {
     'test "$(git bundle list-heads "$bundle")" = "'+tip+' HEAD"',
     'git bundle unbundle "$bundle" >/dev/null',
     'git show '+tip+':scripts/apply-frontend.sh > "$helper"',
-    'bash "$helper" '+tip+' '+baseline
+    'bash "$helper" '+tip+' '+baseline+' '+memberRelease
   ].join('; ');
 }
 
@@ -66,8 +82,13 @@ function run(tool,args,cwd) {
 async function update(){
   const pkg=prepare();
   try {
+    if (process.argv[2]==='--check') {
+      console.log('本地升级包校验通过，版本 '+pkg.tip.slice(0,8)+'。未连接服务器。');
+      return;
+    }
     const target=await sshTarget(process.argv[2]);
-    console.log('准备同步 PAW 界面 '+pkg.tip.slice(0,8)+' 到 '+target+'。升级时请暂停上传。');
+    console.log('准备同步 PAW '+pkg.tip.slice(0,8)+' 到 '+target+'。升级时请暂停上传和对话。');
+    console.log('成员对话共用服务器的 Codex 额度，允许在对话目录内写文件和执行命令。');
     console.log('传输和更新分别使用系统 OpenSSH，可能两次提示 Debian 登录密码。密码不会由 PAW 读取或保存。');
     run('scp',[pkg.name,target+':projects/private-ai-workspace/.git/'+pkg.name],pkg.directory);
     run('ssh',['-t',target,remoteCommand(pkg)],pkg.directory);

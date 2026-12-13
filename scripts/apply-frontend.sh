@@ -4,11 +4,13 @@ set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 tip=${1:?}
 base=${2:?}
+member_release=${3:?}
 previous=$(git rev-parse --verify HEAD)
-[[ $tip =~ ^[0-9a-f]{40}$ && $base =~ ^[0-9a-f]{40}$ && $EUID != 0 ]]
+[[ $tip =~ ^[0-9a-f]{40}$ && $base =~ ^[0-9a-f]{40}$ && $member_release =~ ^[0-9a-f]{40}$ && $EUID != 0 ]]
 [[ $PWD == "$HOME/projects/private-ai-workspace" && -d .git ]] || exit 1
 git symbolic-ref -q HEAD >/dev/null || { echo '请先切回服务器原来的分支。' >&2; exit 1; }
 git merge-base --is-ancestor "$base" "$previous" &&
+  git merge-base --is-ancestor "$member_release" "$tip" &&
   git merge-base --is-ancestor "$previous" "$tip" || {
     echo '服务器版本不在此次升级路径中，已保留现状。' >&2; exit 1;
   }
@@ -16,8 +18,12 @@ git merge-base --is-ancestor "$base" "$previous" &&
 for file in public/qr.js public/rich.js public/rich.css; do
   [[ -s $file ]] || { echo '缺少已有的前端依赖，需先完成 PAW 初次安装。' >&2; exit 1; }
 done
-# No package, build, Docker or systemd installation changes in this release.
-git diff --quiet "$previous" "$tip" -- package.json pnpm-lock.yaml frontend build.mjs scripts/systemd
+# The tracked template can advance to the reviewed member release. This does
+# not install a unit, reload systemd or replace the operator's environment.
+git diff --quiet "$previous" "$tip" -- package.json pnpm-lock.yaml frontend build.mjs &&
+  git diff --quiet "$member_release" "$tip" -- scripts/systemd || {
+    echo '依赖、构建或服务模板超出了本次升级范围，已停止。' >&2; exit 1
+  }
 systemctl --user list-units --no-legend paw-private.service >/dev/null
 services=()
 if systemctl --user is-active --quiet paw-private.service; then services+=(paw-private.service); fi
@@ -37,7 +43,7 @@ verify_running() {
     done
     [[ $ready == true ]] || return 1
     systemctl --user is-active --quiet "$service" || return 1
-    for path in / /design.css /appearance.js /fold.js /mark.svg; do
+    for path in / /design.css /appearance.js /fold.js /mark.svg /chat.css /chat.js /companion.svg; do
       curl --noproxy '*' -fsS --max-time 4 "http://127.0.0.1:$port$path" >/dev/null || return 1
     done
   done
@@ -47,13 +53,14 @@ if [[ $previous == "$tip" ]]; then
   echo '当前已经是目标版本。'
   exit 0
 fi
-# Open the two databases read-only. Do not create an application instance or
+# Open existing queues read-only. Do not create an application instance or
 # consume an account session. Never print names, contents, secrets or prompts.
 node --no-warnings --input-type=module <<'NODE'
 import {DatabaseSync} from 'node:sqlite';
 import {existsSync} from 'node:fs';
 for(const [file,sql] of [
   ['data/private/tasks.sqlite',"SELECT 1 FROM tasks WHERE status IN ('queued','running') LIMIT 1"],
+  ['data/private/chats.sqlite',"SELECT 1 FROM messages WHERE status IN ('queued','running') LIMIT 1"],
   ['data/app-server/history.sqlite',"SELECT 1 FROM requests WHERE status IN ('pending','approved','sending','sent') LIMIT 1"]
 ]) {
   if(!existsSync(file))continue;
@@ -85,8 +92,14 @@ trap 'exit 130' HUP INT TERM
 if ((${#services[@]})); then systemctl --user stop "${services[@]}"; fi
 git merge --ff-only --quiet "$tip"
 [[ $(git rev-parse HEAD) == "$tip" ]]
-node --no-warnings --test tests/appearance.test.mjs tests/chat-ui.test.mjs tests/file-search.test.mjs tests/access-ui.test.mjs tests/private-ui.test.mjs tests/pwa.test.mjs
+node --no-warnings --test tests/appearance.test.mjs tests/chat-ui.test.mjs tests/file-search.test.mjs \
+  tests/access-ui.test.mjs tests/private-ui.test.mjs tests/pwa.test.mjs \
+  tests/app-server.test.mjs tests/member-chat.test.mjs tests/member-chat-ui.test.mjs
 if ((${#services[@]})); then systemctl --user start "${services[@]}"; fi
 verify_running
 trap - EXIT HUP INT TERM
 echo "已验证版本 ${tip:0:8}，保留原来的分支、服务启用状态与网络设置。"
+if [[ -f "$HOME/.config/private-ai-workspace/service.env" ]] &&
+   ! grep -Fq 'EnvironmentFile=-%h/.config/private-ai-workspace/service.env' "$HOME/.config/systemd/user/paw-private.service" 2>/dev/null; then
+  echo '如成员对话需要个人版的代理，请按 docs/Accounts.md 核对 paw-private.service 的 service.env 配置。'
+fi
