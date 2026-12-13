@@ -1,3 +1,4 @@
+import {setupChat, resizeInput, copyReply} from './chat.js';
 import {showRecovery} from './recovery.js';
 import {drawQR} from './qr.js';
 const $ = id => document.getElementById(id);
@@ -38,7 +39,7 @@ const state = {
   me:null, view:'files', file:null, sending:false, transfer:null, disconnected:false, taskId:null, quota:null, page:0,
   cursors:[''], more:null, revision:0, events:null, expired:false, detail:null,
   query:'', filter:'all', listKey:null, detailRevision:0, detailKey:null,
-  chatId:null, chatQuery:'', chatKey:'', chatModels:'', chatSending:false
+  chatId:null, chatKey:'', chatModels:'', chatSending:false, chatRequest:null
 };
 let messageTimeout, refreshTimeout, searchTimeout, clearRecovery;
 function toast(message) {
@@ -289,9 +290,8 @@ $('clear-search').onclick = () => { resetSearch(); $('job-search').focus(); retu
 document.addEventListener('keydown',event => {
   if (event.isComposing || (!event.ctrlKey && !event.metaKey) || event.key.toLowerCase() !== 'k' ||
       document.querySelector('dialog[open]')) return;
-  const search = state.view === 'files' && !$('files').hidden ? $('job-search') :
-    state.view === 'chat' && !$('chat').hidden ? $('chat-search') : null;
-  if (!search) return;
+  if (state.view !== 'files' || $('files').hidden) return;
+  const search = $('job-search');
   event.preventDefault();
   search.focus();
   search.select();
@@ -598,41 +598,91 @@ function chatEfforts() {
   const model = models.find(item => item.id === $('chat-model').value);
   fillSelect($('chat-effort'), (model?.efforts || []).map(item => [item, efforts[item] || item]), $('chat-effort').value || model?.defaultEffort);
 }
-function resizeChat() {
-  const input = $('chat-input');
-  input.style.height = 'auto';
-  input.style.height = Math.min(input.scrollHeight, 160) + 'px';
+// Member drafts stay in this page, separate from personal localStorage drafts.
+const chatDrafts = new Map();
+const chatUI = setupChat({newChat:() => chooseChat(null), onSearch:listConversations});
+const workspaceNav = document.querySelector('.bar-inner nav');
+const identity = document.querySelector('.identity');
+
+function listConversations() {
+  chatUI.renderList(state.chatCatalog?.conversations || [],state.chatId,chooseChat);
 }
+function updateChatInput() {
+  const input = $('chat-input');
+  const busy = state.chatSending;
+  const filled = !!input.value.trim();
+  $('chat-form').classList.toggle('has-content',filled);
+  $('chat-form').setAttribute('aria-busy',String(busy));
+  $('chat-send').disabled = busy || !filled || !state.chatCatalog?.connection?.ok || !$('chat-model').value;
+  input.readOnly = busy;
+  $('chat-model').disabled = $('chat-effort').disabled = busy || !state.chatCatalog?.models?.length;
+  resizeInput(input);
+}
+function chooseChat(item) {
+  if (state.chatSending) return;
+  chatUI.closeDrawer();
+  const input = $('chat-input');
+  const next = item?.id ?? null;
+  if (!item) $('chat-search').value = '';
+  if (state.chatId !== next) {
+    if (input.value) chatDrafts.set(state.chatId,{
+      text:input.value, request:state.chatRequest,
+      model:$('chat-model').value, effort:$('chat-effort').value
+    });
+    else chatDrafts.delete(state.chatId);
+    const draft = chatDrafts.get(next);
+    input.value = draft?.text ?? '';
+    const model = state.chatCatalog?.models?.find(row => row.id === draft?.model);
+    state.chatRequest = null;
+    if (model?.efforts.includes(draft.effort)) {
+      $('chat-model').value = draft.model;
+      chatEfforts();
+      $('chat-effort').value = draft.effort;
+      state.chatRequest = draft.request;
+    }
+    state.chatId = next;
+    state.chatKey = '';
+    $('chat-title').textContent = item?.title || '新对话';
+    $('chat-error').textContent = '';
+    $('chat-stop').hidden = true;
+    const log = $('chat-log');
+    log.replaceChildren();
+    if (item) {
+      log.dataset.conversation = 'loading';
+      log.append(el('p','正在读取对话…','subtle'));
+    } else delete log.dataset.conversation;
+    chatUI.syncLatest();
+    updateChatInput();
+  }
+  listConversations();
+  if (!item) input.focus();
+  return refresh();
+}
+$('chat-info').onclick = () => {
+  dialog('关于成员对话').append(
+    el('p','你和其他成员共用管理员的 Codex 登录和模型额度。每个对话有独立目录，Codex 可在其中读写文件和执行命令。'),
+    el('p','对话只接收文字，上传和处理文件请打开侧栏中的「文件任务」。'),
+    el('p','今日已用 ' + $('chat-quota').textContent + ' 条。额度在每天零点（UTC+8）重置。','subtle')
+  );
+};
 async function paintChat(overview, detail) {
   state.chatCatalog = overview;
-  state.chatDetail = detail;
   const quota = detail?.quota || overview.quota;
   $('chat-quota').textContent = quota.today + ' / ' + quota.daily;
   $('chat-progress').max = quota.daily;
   $('chat-progress').value = Math.min(quota.today, quota.daily);
   const connected = overview.connection?.ok;
-  $('chat-health').textContent = connected ? 'Codex 已连接' : (overview.connection?.error || 'Codex 未连接');
-  $('chat-health').className = 'badge ' + (connected ? 'green' : 'failed');
+  $('chat-health').textContent = connected ? 'Codex 已连接' : '未连接';
+  $('chat-health').classList.toggle('online',!!connected);
+  $('chat-warning').textContent = connected ? '' : (overview.connection?.error || 'Codex 未连接');
   const catalog = JSON.stringify(overview.models || []);
   if (catalog !== state.chatModels) {
     state.chatModels = catalog;
-    fillSelect($('chat-model'), (overview.models || []).map(item => [item.id, item.name]), $('chat-model').value || overview.models?.find(item => item.isDefault)?.id);
+    fillSelect($('chat-model'), overview.models?.length ? overview.models.map(item => [item.id, item.name]) : [['','暂无模型']], $('chat-model').value || overview.models?.find(item => item.isDefault)?.id);
     chatEfforts();
   }
-  const query = state.chatQuery.trim().toLowerCase();
-  const rows = (overview.conversations || []).filter(item => item.title.toLowerCase().includes(query));
-  $('chat-empty').hidden = rows.length > 0;
-  $('chat-empty').textContent = query ? '没有匹配的对话' : '还没有对话。';
-  $('chat-list').replaceChildren(...rows.map(item => {
-    const button = el('button');
-    button.type = 'button';
-    button.append(el('strong', item.title), el('small', date(item.updated)));
-    if (item.id === state.chatId) button.setAttribute('aria-current','true');
-    button.onclick = () => { state.chatId = item.id; state.chatKey = ''; return refresh(); };
-    return button;
-  }));
-  const conversation = detail?.conversation;
-  $('chat-title').textContent = conversation?.title || (state.chatId ? '对话' : '选择或新建对话');
+  listConversations();
+  $('chat-title').textContent = detail?.conversation.title || '新对话';
   const running = (detail?.messages || []).find(item => active(item));
   $('chat-stop').hidden = !running;
   $('chat-stop').onclick = running ? () => perform($('chat-stop'), async () => {
@@ -640,25 +690,33 @@ async function paintChat(overview, detail) {
     state.chatKey = '';
     await refresh();
   }) : null;
-  $('chat-send').disabled = state.chatSending || !connected;
-  const key = JSON.stringify(detail?.messages || []);
-  if (key === state.chatKey && $('chat-log').childElementCount) return;
-  state.chatKey = key;
+  updateChatInput();
   const log = $('chat-log');
-  const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
-  log.replaceChildren();
-  if (detail?.truncated) log.append(el('p','只显示最近 200 条消息。','subtle'));
-  for (const message of detail?.messages || []) {
-    const mine = el('article','','chat-bubble user');
-    mine.append(el('div', date(message.created) + ' · ' + message.model + ' · ' + (efforts[message.effort] || message.effort), 'meta'), el('pre', message.text));
-    const reply = el('article','','chat-bubble');
-    reply.append(el('div', states[message.status] + (message.error ? ' · ' + message.error : ''), 'meta'));
-    reply.append(await drawReply(message.reply, message.status));
-    log.append(mine, reply);
+  const messages = detail?.messages || [];
+  const key = JSON.stringify([state.chatId, detail?.truncated, messages]);
+  if (key === state.chatKey) return;
+  state.chatKey = key;
+  const switched = log.dataset.conversation !== state.chatId;
+  const fragment = document.createDocumentFragment();
+  if (detail?.truncated) fragment.append(el('p','只显示最近 200 条消息。','subtle'));
+  for (const message of messages) {
+    const mine = el('article','','message user');
+    mine.append(el('pre', message.text), el('div', date(message.created) + ' · ' + message.model + ' · ' + (efforts[message.effort] || message.effort), 'meta'));
+    const reply = el('article','','message assistant');
+    reply.dataset.status = message.status;
+    reply.append(el('div','Codex · ' + states[message.status],'role'));
+    if (message.reply || !message.error) reply.append(await drawReply(message.reply, message.status));
+    if (message.error) reply.append(el('p',message.error,'meta'));
+    if (message.reply) reply.append(copyReply(message.reply,toast));
+    fragment.append(mine, reply);
   }
-  if (!detail?.messages?.length) log.append(el('p', state.chatId ? '发送第一条消息。' : '新建一个对话后即可开始。','subtle'));
-  if (nearBottom || !log.dataset.ready) log.scrollTop = log.scrollHeight;
-  log.dataset.ready = '1';
+  if (state.expired || state.chatKey !== key) return;
+  const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  if (messages.length) log.dataset.conversation = state.chatId;
+  else delete log.dataset.conversation;
+  log.replaceChildren(fragment);
+  if (switched || nearBottom) log.scrollTop = log.scrollHeight;
+  chatUI.syncLatest();
 }
 async function showChat(rev) {
   const overview = await api('chats');
@@ -667,7 +725,7 @@ async function showChat(rev) {
   if (state.chatId) {
     try { detail = await api('chats/' + state.chatId); }
     catch (error) {
-      if (/不存在/.test(error.message)) state.chatId = null;
+      if (/不存在/.test(error.message)) return chooseChat(null);
       else throw error;
     }
   }
@@ -677,7 +735,12 @@ async function showChat(rev) {
 function navigate(view) {
   if (view === 'admin' && state.me?.role !== 'owner') return;
   if (state.view === view) return refresh();
+  chatUI.closeDrawer();
   state.view = view;
+  if (view === 'chat') {
+    $('workspace-links').append(workspaceNav);
+    $('account-tools').append(identity);
+  } else document.querySelector('.bar-inner').append(workspaceNav,identity);
   $('password-form').reset();
   $('password-error').textContent = '';
   for (const button of document.querySelectorAll('[data-view]')) {
@@ -688,6 +751,7 @@ function navigate(view) {
       document.title = button.textContent + ' · Private AI Workspace';
     } else button.removeAttribute('aria-current');
   }
+  if (view === 'chat') chatUI.syncViewport();
   if (document.documentElement.scrollTop>0) window.scrollTo(0,0);
   return refresh();
 }
@@ -745,24 +809,12 @@ async function refresh() {
   }
 }
 $('refresh').onclick = () => perform($('refresh'),refresh);
-$('new-chat').onclick = () => perform($('new-chat'), async () => {
-  const created = await api('chats',{});
-  state.chatId = created.id;
-  state.chatKey = '';
-  state.chatQuery = $('chat-search').value = '';
-  if (state.view !== 'chat') return navigate('chat');
-  await refresh();
-  $('chat-input').focus();
-});
-$('chat-search').oninput = () => {
-  state.chatQuery = $('chat-search').value;
-  if (state.chatCatalog) void paintChat(state.chatCatalog, state.chatDetail);
-};
-$('chat-model').onchange = () => { state.chatKey = ''; chatEfforts(); };
-$('chat-input').oninput = resizeChat;
+$('chat-model').onchange = () => { state.chatRequest = null; chatEfforts(); };
+$('chat-effort').onchange = () => { state.chatRequest = null; };
+$('chat-input').oninput = () => { state.chatRequest = null; updateChatInput(); };
 $('chat-input').onkeydown = event => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
-  const coarse = window.matchMedia('(pointer: coarse)').matches;
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches;
   if (coarse && !event.ctrlKey && !event.metaKey) return;
   event.preventDefault();
   $('chat-form').requestSubmit();
@@ -770,26 +822,32 @@ $('chat-input').onkeydown = event => {
 $('chat-form').onsubmit = async event => {
   event.preventDefault();
   const text = $('chat-input').value;
-  if (!text.trim() || state.chatSending) return;
+  if (!text.trim() || state.chatSending || $('chat-send').disabled) return;
   $('chat-error').textContent = '';
   state.chatSending = true;
-  $('chat-send').disabled = true;
+  updateChatInput();
   try {
     if (!state.chatId) {
       const created = await api('chats',{});
       state.chatId = created.id;
+      chatDrafts.delete(null);
     }
-    await api('chats/send',{id:crypto.randomUUID(), conversationId:state.chatId, text,
+    // An interrupted HTTP response can leave a successfully queued message.
+    state.chatRequest ??= crypto.randomUUID();
+    await api('chats/send',{id:state.chatRequest, conversationId:state.chatId, text,
       model:$('chat-model').value, effort:$('chat-effort').value});
+    if (state.expired) return;
     $('chat-input').value = '';
-    resizeChat();
+    chatDrafts.delete(state.chatId);
+    state.chatRequest = null;
     state.chatKey = '';
     await refresh();
+    if (state.view === 'chat' && !state.expired) $('chat-log').scrollTop = $('chat-log').scrollHeight;
   } catch (error) {
     if (!state.expired) $('chat-error').textContent = error.message;
   } finally {
     state.chatSending = false;
-    if (!state.expired) $('chat-send').disabled = !$('chat-health').classList.contains('green');
+    if (!state.expired) updateChatInput();
   }
 };
 chooseTool();

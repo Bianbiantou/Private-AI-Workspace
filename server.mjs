@@ -136,6 +136,7 @@ app.on('request',async(req,res)=>{
         const font=path.join(root,'public',url.pathname);if(fs.existsSync(font)){res.writeHead(200,{'Content-Type':url.pathname.endsWith('woff2')?'font/woff2':url.pathname.endsWith('woff')?'font/woff':'font/ttf'});res.end(fs.readFileSync(font));return;}
       }
       const file={'/':'index.html','/app.js':'app.js','/tasks.js':'tasks.js','/questions.js':'questions.js','/drafts.js':'drafts.js','/rich.js':'rich.js','/rich.css':'rich.css','/style.css':'style.css',
+        '/chat.js':'chat.js','/chat.css':'chat.css','/companion.svg':'companion.svg',
         '/design.css':'design.css','/appearance.js':'appearance.js','/identity.js':'identity.js','/fold.js':'fold.js','/mark.svg':'mark.svg'}[url.pathname];
       if(file){res.writeHead(200,{'Content-Type':file.endsWith('.svg')?'image/svg+xml':file.endsWith('.html')?'text/html; charset=utf-8':file.endsWith('.js')?'text/javascript; charset=utf-8':'text/css; charset=utf-8'});res.end(fs.readFileSync(path.join(root,'public',file)));return;}
     }

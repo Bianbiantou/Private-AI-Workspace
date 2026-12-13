@@ -16,7 +16,7 @@ test('独立网页服务只推送变更信号，任务结果与用量可读，�
   for (const file of readdirSync(project).filter(f => f.endsWith('.mjs'))) {
     copyFileSync(join(project, file), join(cwd, file));
   }
-  const assets = ['index.html','appearance.js','fold.js','identity.js','design.css','style.css','app.js','drafts.js','mark.svg'];
+  const assets = ['index.html','appearance.js','fold.js','identity.js','chat.css','chat.js','companion.svg','design.css','style.css','app.js','drafts.js','mark.svg'];
   mkdirSync(join(cwd,'public'));
   for(const name of assets)copyFileSync(join(project,'public',name),join(cwd,'public',name));
   const probe = createServer().listen(0, '127.0.0.1');

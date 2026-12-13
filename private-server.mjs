@@ -10,6 +10,7 @@ import {checkServe, validateOrigin} from './tailnet.mjs';
 
 const root = import.meta.dirname;
 const files = new Map([
+  ['/chat.js','text/javascript'], ['/chat.css','text/css'], ['/companion.svg','image/svg+xml'],
   ['/design.css','text/css'], ['/appearance.js','text/javascript'],
   ['/identity.js','text/javascript'], ['/fold.js','text/javascript'],
   ['/accounts.css','text/css'], ['/access.js','text/javascript'],

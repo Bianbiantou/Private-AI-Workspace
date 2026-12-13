@@ -1,26 +1,12 @@
+import {setupChat, resizeInput as resizeTextarea, copyReply} from './chat.js';
 import {drafts} from './drafts.js';
 import {taskPanel} from './tasks.js';
 import {renderQuestions} from './questions.js';
 import {renderMarkdown, imagePreview} from './rich.js';
 const $=s=>document.querySelector(s),state={data:null,ready:false,current:null,history:[],files:[],busy:false,used:false,requestId:null,scope:drafts.getItem('scope')||'projectless'};
-const mobile = window.matchMedia('(max-width: 760px)');
 const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
-function sidebar(show,focus=false) {
-  document.body.classList.toggle('sidebar-open',show && mobile.matches);
-  document.body.classList.toggle('sidebar-closed',!show && !mobile.matches);
-  $('#menu').setAttribute('aria-expanded',String(show));
-  $('main').inert=mobile.matches && show;
-  if(focus) $(show ? '#close-sidebar' : '#menu').focus();
-}
-function syncLayout() {
-  sidebar(!mobile.matches);
-  resizeInput();
-  syncLatest();
-}
-function syncLatest(){
-  const box=$('#messages');
-  $('#jump-latest').hidden=!box.dataset.conversation || box.scrollHeight-box.clientHeight-box.scrollTop<130;
-}
+const {closeDrawer, syncLatest, renderList:showList} = setupChat({newChat, onSearch:renderList});
+updateSend();
 function updateSend(){
   const hasInput=!!$('#message').value.trim()||state.files.length>0;
   $('#send').disabled=!hasInput||state.busy||!state.ready||!!state.current?.archived;
@@ -35,24 +21,6 @@ function setBusy(value){
   state.busy=value;
   updateSend();
 }
-function selectPrompt(event){
-  const source=event.target.closest('[data-prompt]');
-  if(!source || state.busy || !state.data || state.current) return;
-  const text=$('#message');
-  if (text.value.trim()) return text.focus();
-  text.value=source.dataset.prompt+'\n';
-  text.dispatchEvent(new window.Event('input',{bubbles:true}));
-  text.focus();
-}
-$('.starters').addEventListener('click',selectPrompt);
-$('#messages').addEventListener('scroll',syncLatest,{passive:true});
-$('#jump-latest').onclick=()=>{
-  const box=$('#messages');
-  box.scrollTo({top:box.scrollHeight,behavior:reduced.matches?'instant':'smooth'});
-};
-mobile.addEventListener?.('change',syncLayout);
-window.addEventListener('resize',syncLatest);
-syncLayout();
 const labels={pending:'等待 Dot 接收',approved:'Dot 已接收，等待客户端空闲',sending:'正在转交',sent:'处理中',completed:'已完成',failed:'处理失败',interrupted:'已中断',uncertain:'结果待核对',cancelled:'已取消'};
 const efforts={low:'低',medium:'中',high:'高',xhigh:'很高',max:'最高',ultra:'极高'};
 const mails={skipped:'',none:'',sending:'通知邮件发送中',accepted:'通知邮件：服务器已接收',unknown:'通知邮件：发送结果未确认'};
@@ -75,11 +43,9 @@ function selectOptions(node,items,current){node.replaceChildren(...items.map(([v
 function refreshEfforts(){if(!state.data)return;const m=state.data.models.find(m=>m.id===$('#model').value);selectOptions($('#effort'),(m?.efforts||[]).map(x=>[x,efforts[x]||x]),$('#effort').value||m?.defaultEffort);}
 function renderList(){
   if(!state.data)return;
-  const query=$('#search').value.trim().toLowerCase();const rows=state.data.conversations.filter(c=>c.scope===state.scope&&(!c.archived||$('#show-archived').checked)&&c.title.toLowerCase().includes(query)&&(!state.used||c.has_records));
-  $('#count').textContent=rows.length;const list=$('#conversation-list');
-  const signature=JSON.stringify([state.current?.id,rows]);if(list.dataset.signature===signature)return;list.dataset.signature=signature;list.replaceChildren();
-  for(const c of rows){const b=el('button',undefined,'conversation'+(state.current?.id===c.id?' active':''));b.append(el('span',c.title,'title'));b.setAttribute('aria-current',state.current?.id===c.id?'page':'false');if(c.archived)b.append(el('small','已归档'));else if(!c.remote_id)b.append(el('small','待创建'));b.title=c.title;b.onclick=()=>choose(c);list.append(b);}
-  if(!rows.length)list.append(el('p',query?'没有匹配的对话':'还没有对话，发送第一条消息后会显示在这里。','muted'));
+  const rows=state.data.conversations.filter(c=>c.scope===state.scope &&
+    (!c.archived||$('#show-archived').checked) && (!state.used||c.has_records));
+  showList(rows,state.current?.id,choose);
 }
 async function choose(c,save=true){
   if(state.busy)return;
@@ -91,7 +57,7 @@ async function choose(c,save=true){
   loadDraft();
   $('#chat-title').textContent=c.title;
   $('#export').disabled=false;
-  if(mobile.matches)sidebar(false);
+  closeDrawer();
   const box=$('#messages');
   if(box.dataset.conversation!==c.id){
     box.dataset.conversation='loading';
@@ -127,12 +93,7 @@ function renderHistory(){const box=$('#messages'),nearBottom=box.scrollHeight-bo
         a.download=f.name;
         answer.append(a);
       }
-      const copy=el('button','复制回复','copy-reply');
-      copy.onclick=async()=>{
-        try {await window.navigator.clipboard.writeText(r.reply);toast('已复制回复。');}
-        catch {toast('复制失败，请选择文字复制。');}
-      };
-      answer.append(copy);
+      answer.append(copyReply(r.reply,toast));
     }else{
       const queued=state.data.direct?'已加入本机队列。':'消息和附件已保存在本机，等待 Dot 接收。';
       const note=r.status==='pending'?queued:r.status==='cancelled'?'本次请求已取消。':'处理状态会自动更新。';
@@ -180,7 +141,7 @@ async function refresh(){
     }
     dotStatus.textContent='Codex 直连';
     dotStatus.classList.toggle('online',d.connection.ok);
-    $('#desktop-status').textContent=d.connection.ok?'已连接':'未连接';
+    $('#desktop-status').textContent=d.connection.ok?'仅供本人使用':'未连接';
     $('#notice').textContent=d.connection.error||'';
     $('#notice').classList.toggle('visible',!d.connection.ok);
   } else {
@@ -192,12 +153,15 @@ async function refresh(){
   const catalog=JSON.stringify(d.models);
   if(state.catalog!==catalog){
     state.catalog=catalog;
-    selectOptions($('#model'),d.models.map(m=>[m.id,m.name]),$('#model').value);
+    selectOptions($('#model'),d.models.length?d.models.map(m=>[m.id,m.name]):[['','暂无模型']],$('#model').value);
     refreshEfforts();
   }
   if(!state.notificationDirty&&!state.notificationSaving&&d.notification.version>=(state.notificationVersion??0)){$('#email').value=d.notification.email;$('#notify').checked=d.notification.enabled;state.notificationVersion=d.notification.version;}
   $('#email-options').replaceChildren(...d.emails.map(email=>{const o=el('option');o.value=email;return o;}));
-  if(state.current)state.current=d.conversations.find(c=>c.id===state.current.id)||state.current;
+  if(state.current){
+    state.current=d.conversations.find(c=>c.id===state.current.id)||state.current;
+    $('#chat-title').textContent=state.current.title;
+  }
   if(!state.ready) {
     state.ready=true;
     const previous=d.conversations.find(c=>c.id===drafts.getItem('current')&&c.scope===state.scope);
@@ -214,13 +178,12 @@ async function addFiles(files){
 }
 // 新对话先作为草稿，首次发送时自动命名并创建，避免反复弹窗。
 function resizeInput(){
-  const input=$('#message');
-  input.style.height='auto';
-  input.style.height=Math.min(input.scrollHeight,180)+'px';
+  resizeTextarea($('#message'));
   updateSend();
 }
 function newChat(){
   if(state.busy||!state.data)return;
+  $('#search').value='';
   drafts.removeItem('current');
   saveDraft();
   state.current=null;
@@ -230,7 +193,7 @@ function newChat(){
   $('#messages').replaceChildren();
   delete $('#messages').dataset.conversation;
   loadDraft();
-  if(mobile.matches)sidebar(false);
+  closeDrawer();
   renderList();
   syncLatest();
   $('#message').focus();
@@ -263,16 +226,8 @@ $('#message').onkeydown=e=>{
   e.preventDefault();
   if(!$('#send').disabled)$('#composer').requestSubmit();
 };
-$('#new-chat').onclick=$('#quick-new').onclick=newChat;
 $('#scope').value=state.scope;$('#scope').onchange=()=>{if(state.busy||!state.data){$('#scope').value=state.scope;return;}saveDraft();state.scope=$('#scope').value;state.current=null;drafts.setItem('scope',state.scope);loadDraft();newChat();};
 $('#message').addEventListener('paste',e=>{const files=[...e.clipboardData.files];if(files.length){e.preventDefault();addFiles(files);}});
-$('#search').oninput=renderList;
-$('#search').onkeydown=event=>{
-  if(event.key==='Enter'&&!event.isComposing&&event.keyCode!==229){
-    event.preventDefault();
-    $('#conversation-list .conversation')?.click();
-  }
-};
 $('#show-archived').onchange=renderList;
 $('#show-used').onchange=()=>{state.used=$('#show-used').checked;renderList();};
 $('#refresh').onclick=$('#retry-chat').onclick=async()=>{
@@ -295,7 +250,6 @@ $('#connection').onclick=()=>{
   if (state.data.direct) $('#connection-details').append(el('p','仅供本人使用。任务依次执行，文件保存在服务器的独立对话目录中。此模式未启用邮件、Dot 和 MCP。'));
   $('#connection-dialog').showModal();
 };$('#close-connection').onclick=()=>$('#connection-dialog').close();
-$('#menu').onclick=()=>sidebar(true,true);
 async function saveNotification(){
   clearTimeout(state.notificationTimer);
   if(state.notificationSaving){await state.notificationSaving;if(state.notificationDirty)return saveNotification();return;}
@@ -311,18 +265,6 @@ $('#notify').onchange=()=>{if(!$('#notify').checked&&!$('#email').checkValidity(
 $('#email').addEventListener('input',notificationChanged);
 $('#email').addEventListener('change',()=>saveNotification().catch(e=>toast(e.message)));
 
-document.addEventListener('keydown',e=>{
-  if(document.querySelector('dialog[open]')||e.isComposing)return;
-  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){
-    e.preventDefault();
-    sidebar(true);
-    $('#search').focus();
-    $('#search').select();
-  }else if(e.key==='Escape' && document.body.classList.contains('sidebar-open')){
-    if(document.activeElement===$('#search') && $('#search').value)return;
-    sidebar(false,true);
-  }
-});
 document.addEventListener('dragover',e=>{e.preventDefault();if(e.dataTransfer?.types.includes('Files'))document.body.classList.add('dragging');});document.addEventListener('dragleave',e=>{if(!e.relatedTarget)document.body.classList.remove('dragging');});document.addEventListener('drop',e=>{e.preventDefault();document.body.classList.remove('dragging');addFiles([...e.dataTransfer.files]);});
 window.addEventListener('beforeunload',saveDraft);
 $('#notify').checked=false;$('#email').disabled=false;
@@ -340,5 +282,3 @@ $('#tunnel-form').onsubmit=async e=>{
   try{await api('/api/tunnel/connect',{key:$('#tunnel-key').value});$('#tunnel-key').value='';$('#tunnel-result').textContent='凭据已加密保存，隧道正在连接。';await refresh();}
   catch(error){$('#tunnel-result').textContent=error.message;}finally{button.disabled=false;}
 };
-
-$('#close-sidebar').onclick=$('#sidebar-backdrop').onclick=()=>sidebar(false,true);

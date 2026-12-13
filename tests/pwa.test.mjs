@@ -35,7 +35,7 @@ test('账号版两个入口引用同一份安装清单，图标格式、尺寸�
     assert.equal(bytes.toString('ascii',1,4),'PNG');
     assert.equal([bytes.readUInt32BE(16),bytes.readUInt32BE(20)].join('x'),sizes);
   }
-  for (const name of ['appearance.js','fold.js','identity.js','design.css','mark.svg']) {
+  for (const name of ['appearance.js','fold.js','identity.js','chat.css','chat.js','companion.svg','design.css','mark.svg']) {
     const asset=await fetch(base+'/'+name);
     assert.equal(asset.status,200);
     assert.equal(asset.headers.get('cache-control'),'no-store');
