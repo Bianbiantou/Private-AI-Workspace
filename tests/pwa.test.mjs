@@ -81,7 +81,10 @@ test('离线提示只处理首页导航，不保存会话、文件、API 或任�
   const offline = await handle(origin+'/');
   assert.equal(offline.status,503);
   assert.equal(offline.headers.get('cache-control'),'no-store');
-  assert.match(await offline.text(),/重新连接/);
+  const notice = await offline.text();
+  assert.match(notice,/重新连接/);
+  assert.match(notice,/无需打开 Windows/);
+  assert.doesNotMatch(notice,/保持转发窗口打开/);
   const returning = await handle(origin+'/?enter');
   assert.equal(returning.status,503);
   assert.match(await returning.text(),/暂时无法连接工作台/);

@@ -9,9 +9,9 @@
 
 **Windows 个人版**完成下方的本机安装后，可以双击 [Open-Personal.cmd](Open-Personal.cmd) 在浏览器打开本机工作台。启动器会复用已经运行的个人版。新启动时请保留窗口，按 Ctrl+C 停止。
 
-**已装好 Debian 服务时**，在 Windows 双击 [Open-PAW.cmd](Open-PAW.cmd) 连接账号版。通过 SSH 登录后保持窗口打开，访问 [账号版工作台](http://127.0.0.1:14311/)。首次使用请在 15 分钟内输入启动窗口中的初始化码，设置管理员账号并绑定验证器。更多步骤见[首次使用](docs/Accounts.md#首次使用)。
+**首次连接 Debian 账号版**时，在 Windows 双击 [Open-PAW.cmd](Open-PAW.cmd)，通过 SSH 登录后保持窗口打开，访问 [本机转发地址](http://127.0.0.1:14311/)。请在 15 分钟内输入启动窗口中的初始化码，设置管理员账号并绑定验证器。更多步骤见[首次使用](docs/Accounts.md#首次使用)。
 
-**手机和平板**可选择 [Tailscale 私网 HTTPS](docs/Accounts.md#手机访问)。部署后，管理员可在「账号安全 → 手机访问」查看网址二维码。先在手机连接相同的 Tailscale 私网，再用浏览器登录。
+**日常使用**时，手机、平板和电脑可通过 [Tailscale 私网 HTTPS](docs/Accounts.md#手机访问) 直连 Debian。配置常驻后，Windows 关机也不影响其他设备。管理员可在「账号安全 → 服务器状态」检查常驻、转发和代理，在「私网访问」复制网址或扫码。Windows 连上 Tailscale 后，可在项目目录运行 `.\Open-PAW.cmd --setup` 保存网址。此后双击优先直连，成功后窗口自动退出。
 
 成员对话使用本机已登录的 Codex，每个对话目录的可写权限与个人版相同。两种服务都没有配置公网入口。不要向成员提供个人版、系统 SSH 或 Codex 凭据。
 

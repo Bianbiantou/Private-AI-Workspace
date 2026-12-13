@@ -25,9 +25,11 @@ git diff --quiet "$previous" "$tip" -- package.json pnpm-lock.yaml frontend buil
     echo '依赖、构建或服务模板超出了本次升级范围，已停止。' >&2; exit 1
   }
 systemctl --user list-units --no-legend paw-private.service >/dev/null
-services=()
-if systemctl --user is-active --quiet paw-private.service; then services+=(paw-private.service); fi
-if systemctl --user is-active --quiet private-ai-workspace.service; then services+=(private-ai-workspace.service); fi
+snapshot_services() {
+  services=()
+  if systemctl --user is-active --quiet paw-private.service; then services+=(paw-private.service); fi
+  if systemctl --user is-active --quiet private-ai-workspace.service; then services+=(private-ai-workspace.service); fi
+}
 verify_running() {
   local service port path ready
   for service in "${services[@]}"; do
@@ -46,15 +48,22 @@ verify_running() {
     for path in / /design.css /appearance.js /fold.js /mark.svg /chat.css /chat.js /companion.svg; do
       curl --noproxy '*' -fsS --max-time 4 "http://127.0.0.1:$port$path" >/dev/null || return 1
     done
+    if [[ $service == paw-private.service ]]; then
+      for path in /api/setup /private.js /accounts.css; do
+        curl --noproxy '*' -fsS --max-time 4 "http://127.0.0.1:$port$path" >/dev/null || return 1
+      done
+    fi
   done
 }
 if [[ $previous == "$tip" ]]; then
+  snapshot_services
   verify_running
   echo '当前已经是目标版本。'
   exit 0
 fi
 # Open existing queues read-only. Do not create an application instance or
 # consume an account session. Never print names, contents, secrets or prompts.
+check_idle() {
 node --no-warnings --input-type=module <<'NODE'
 import {DatabaseSync} from 'node:sqlite';
 import {existsSync} from 'node:fs';
@@ -73,6 +82,36 @@ for(const [file,sql] of [
   } finally {db.close();}
 }
 NODE
+}
+
+# Test an isolated copy of the committed files while the existing unit is
+# serving. Node resolves the unchanged dependencies from the parent checkout.
+check_idle
+(
+  root=$(pwd -P)
+  [[ ! -L .git ]]
+  stage=$(mktemp -d "$root/.git/paw-verify.XXXXXXXX")
+  cleanup() {
+    [[ $stage == "$root"/.git/paw-verify.???????? && $(realpath -- "$stage") == "$stage" ]] || return 1
+    rm -rf -- "$stage"
+  }
+  trap cleanup EXIT
+  git archive "$tip" | tar -x -C "$stage"
+  cp public/qr.js public/rich.js public/rich.css "$stage/public/"
+  (
+    cd "$stage"
+    node --no-warnings --test tests/appearance.test.mjs tests/chat-ui.test.mjs tests/account-home.test.mjs \
+      tests/access-ui.test.mjs tests/private-ui.test.mjs tests/pwa.test.mjs \
+      tests/availability.test.mjs tests/tailnet.test.mjs tests/startup.test.mjs \
+      tests/app-server.test.mjs tests/member-chat.test.mjs tests/member-chat-ui.test.mjs
+  )
+)
+[[ $(git rev-parse HEAD) == "$previous" && -z $(git status --porcelain) ]] || {
+  echo '测试期间服务器版本或文件有改动，已停止升级。' >&2; exit 1
+}
+git symbolic-ref -q HEAD >/dev/null
+snapshot_services
+check_idle
 
 restore() {
   local code=$?
@@ -92,9 +131,6 @@ trap 'exit 130' HUP INT TERM
 if ((${#services[@]})); then systemctl --user stop "${services[@]}"; fi
 git merge --ff-only --quiet "$tip"
 [[ $(git rev-parse HEAD) == "$tip" ]]
-node --no-warnings --test tests/appearance.test.mjs tests/chat-ui.test.mjs tests/account-home.test.mjs \
-  tests/access-ui.test.mjs tests/private-ui.test.mjs tests/pwa.test.mjs \
-  tests/app-server.test.mjs tests/member-chat.test.mjs tests/member-chat-ui.test.mjs
 if ((${#services[@]})); then systemctl --user start "${services[@]}"; fi
 verify_running
 trap - EXIT HUP INT TERM

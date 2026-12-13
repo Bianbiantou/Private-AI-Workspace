@@ -131,7 +131,8 @@
         <div><h1>账号安全</h1><p class="subtle" id="security-info"></p></div>
         <div class="between">
           <span class="badge green">双重验证已启用</span>
-          <button class="outline compact" id="phone-guide" hidden>手机访问</button>
+          <button class="outline compact" id="server-check" aria-haspopup="dialog" hidden>服务器状态</button>
+          <button class="outline compact" id="phone-guide" aria-haspopup="dialog" hidden>私网访问</button>
         </div>
       </div>
       <div class="desk-grid">
@@ -200,14 +201,17 @@
     <p id="modal-error" role="alert" class="error"></p>
   </dialog>
   <template id="phone-template">
-    <p class="subtle">用手机相机扫描网址。这个二维码只含工作台地址，不能用来绑定验证器或自动登录。</p>
+    <p class="subtle">手机和电脑连接 Tailscale 后都能直接打开这个网址。二维码只含网址，登录仍需密码和动态码。</p>
     <canvas id="phone-qr" aria-label="工作台私网网址二维码"></canvas>
     <code id="phone-url"></code>
-    <button class="outline wide" id="copy-url">复制私网网址</button>
+    <div class="actions private-actions">
+      <a class="primary" id="open-private" target="_blank" rel="noopener noreferrer">打开私网网页</a>
+      <button class="outline" id="copy-url">复制私网网址</button>
+    </div>
     <ol class="phone-steps">
-      <li>打开手机上的 Tailscale，连接服务器所在的私网，确认设备列表里有 <strong id="phone-device"></strong>。其他 VPN 可能会影响连接。</li>
-      <li>用手机浏览器打开网址，输入工作台账号、密码和新的 6 位动态码。</li>
-      <li>iPhone 可在 Safari 分享菜单中选择「添加到主屏幕」。以后打开时仍需连接 Tailscale。</li>
+      <li>在 Tailscale 里确认能看到 <strong id="phone-device"></strong>。私网访问无需打开 Windows 上的 SSH 窗口。</li>
+      <li>手机可用相机扫码，iPhone 可在 Safari 分享菜单中选择「添加到主屏幕」。</li>
+      <li>电脑可收藏网址。也可在项目目录运行 <code>.\Open-PAW.cmd --setup</code>，粘贴网址后启用优先直连。</li>
     </ol>
   </template>
   <template id="codes-template">

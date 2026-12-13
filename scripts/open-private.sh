@@ -14,5 +14,11 @@ curl --noproxy '*' --max-time 2 --fail -sS http://127.0.0.1:14311/api/setup >/de
 node scripts/setup-owner.mjs --if-needed
 echo
 echo '本机浏览器请打开 http://127.0.0.1:14311/'
-echo '请保持此窗口打开。按 Ctrl+C 可断开转发。'
+echo '本机地址需要保持此窗口打开。按 Ctrl+C 只会断开 SSH 转发。'
+if [[ $(loginctl show-user "$EUID" -p Linger --value 2>/dev/null) == yes &&
+      $(systemctl --user is-enabled paw-private.service 2>/dev/null) == enabled ]]; then
+  echo 'Debian 已配置账号服务常驻。私网访问无需保持这个窗口，可在「账号安全 → 服务器状态」检查。'
+else
+  echo '尚未确认 Debian 常驻设置。最后一个登录会话退出或服务器重启后，工作台可能不可用。'
+fi
 exec sleep infinity

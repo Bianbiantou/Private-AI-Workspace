@@ -27,7 +27,9 @@ test('私网仅接受配置的一台 Tailscale 设备的 HTTPS 来源，禁止�
 test('私网专用回环端口限制转发来源，禁止公网与首次初始化，仍要求密码、动态码及 CSRF', async t => {
   const data = mkdtempSync(join(tmpdir(),'paw-serve-'));
   let time = Date.UTC(2026,0,1);
-  const app = createPrivateServer({data,tailnetOrigin:origin,now:()=>time,runner:{status:{ready:false}}});
+  let probes = 0;
+  const app = createPrivateServer({data,tailnetOrigin:origin,now:()=>time,runner:{status:{ready:false}},
+    inspect:async()=>{probes++; return {checks:[],ready:true,route:{online:1}};}});
   t.after(async () => { await app.close(); rmSync(data,{recursive:true,force:true}); });
   app.app.listen(0,'127.0.0.1');
   app.tailnet.listen(0,'127.0.0.1');
@@ -73,12 +75,22 @@ test('私网专用回环端口限制转发来源，禁止公网与首次初始�
   assert.ok(cookie.startsWith('__Host-PAW-Tailnet='));
   const me = JSON.parse((await send('/api/me',{cookie})).text);
   assert.equal(me.role,'owner');
+  const diagnostic = '/api/admin/availability';
+  assert.equal((await send(diagnostic)).status,401);
+  assert.equal((await send(diagnostic,{cookie})).status,401);
+  assert.equal(probes,0);
+  const checked = await send(diagnostic,{cookie,'x-paw-session':me.sessionId});
+  assert.equal(checked.status,200);
+  assert.deepEqual(JSON.parse(checked.text),{checks:[],ready:true,tailnet:true});
   assert.equal(JSON.parse((await send('/api/setup',{cookie})).text).signedIn,true);
   assert.equal(me.mobileUrl,origin+'/');
   const member = await app.accounts.enroll({invite:app.accounts.invite().code,username:'member',password});
   const memberLogin = app.accounts.confirm({ticket:member.ticket,code:URI.parse(member.uri).generate({timestamp:time})});
   const memberCookie = '__Host-PAW-Tailnet=' + memberLogin.secret;
-  assert.equal(JSON.parse((await send('/api/me',{cookie:memberCookie})).text).mobileUrl,undefined);
+  const memberMe = JSON.parse((await send('/api/me',{cookie:memberCookie})).text);
+  assert.equal(memberMe.mobileUrl,undefined);
+  assert.equal((await send(diagnostic,{cookie:memberCookie,'x-paw-session':memberMe.sessionId})).status,403);
+  assert.equal(probes,1);
   assert.equal((await send('/api/logout',{cookie},{})).status,403);
   assert.equal((await send('/api/logout',{cookie,'x-paw-csrf':me.csrf},{})).status,200);
   assert.equal((await send('/api/me',{cookie})).status,401);

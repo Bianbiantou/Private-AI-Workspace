@@ -10,6 +10,7 @@ import {DockerRunner, maxInput} from './sandbox.mjs';
 import {MemberChat} from './member-chat.mjs';
 import {codexEnvironment} from './app-server.mjs';
 import {checkServe, validateOrigin} from './tailnet.mjs';
+import {serverDiagnostics} from './scripts/check-tailnet.mjs';
 
 const root = import.meta.dirname;
 const files = new Map([
@@ -73,8 +74,9 @@ async function payload(req, limit = 8192) {
   return body;
 }
 
-export function createPrivateServer({data = join(root,'data','private'), runner = new DockerRunner(), now = Date.now, tailnetOrigin = '', connect} = {}) {
+export function createPrivateServer({data = join(root,'data','private'), runner = new DockerRunner(), now = Date.now, tailnetOrigin = '', connect, inspect} = {}) {
   if (tailnetOrigin) validateOrigin(tailnetOrigin);
+  const diagnostics = serverDiagnostics(tailnetOrigin,inspect);
   const accounts = new Accounts(data,{now});
   const listeners = new Set();
   const uploads = new Set();
@@ -219,6 +221,11 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
         }
         // Detect an account change in another tab before rendering any workspace content.
         check(same(session.sessionId, req.headers['x-paw-session']), expired, 401);
+        if (path === '/api/admin/availability') {
+          const report = await diagnostics();
+          check(requireSession(secret).role === 'owner','需要管理员权限。',403);
+          return json(res,{...report,tailnet:remote});
+        }
         if (path === '/api/sessions') return json(res, accounts.sessions(session.id));
         if (path === '/api/images') return json(res,chat.images(session));
         if (path === '/api/usage') {

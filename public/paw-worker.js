@@ -11,7 +11,9 @@ h1{font-size:1.6rem;line-height:1.4;margin:1.4rem 0 .6rem}p{font-size:15px;color
 a{display:inline-block;padding:.6rem 1.6rem;border-radius:13px;background:#f1efff;color:#17151e;text-decoration:none;font-weight:550}
 </style></head><body><main><strong><svg viewBox="-102 -102 204 204" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><defs><path id="leaf" d="M-11 -11 Q-36 -27 -43 -62 C-72 -110 39 -127 90 -21 C51 -52 11 -58 -11 -11Z M-15 -41 C3 -57 24 -64 46 -58 C11 -91 -53 -95 -15 -41Z"/></defs><g transform="rotate(-19)"><use href="#leaf"/><use href="#leaf" transform="rotate(90)"/><use href="#leaf" transform="rotate(180)"/><use href="#leaf" transform="rotate(270)"/></g></svg>PAW</strong>
 <h1>暂时无法连接工作台</h1>
-<p>请检查网络和 Tailscale 连接。使用电脑启动器时，请确认 SSH 窗口仍然打开。重新连接后可继续对话。</p>
+<p>${self.location.origin.startsWith('https://')
+  ? '请检查本机网络和 Tailscale 连接。私网网址直接连接服务器，无需打开 Windows 上的 SSH 窗口。'
+  : '如果使用 SSH 转发，请保持转发窗口打开。也可连接 Tailscale 后改用工作台的私网网址。'}</p>
 <a href="/">重新连接</a></main></body></html>`;
 
 self.addEventListener('fetch', event => {

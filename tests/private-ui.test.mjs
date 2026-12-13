@@ -14,7 +14,8 @@ test('账号安全页从真实接口补发恢复码，校验旧码、关闭提�
   let time = Date.UTC(2026,0,1);
   const app = createPrivateServer({data:root, now:() => time,runner:{status:{ready:false,message:'等待检查'}},
     connect:async () => { throw new Error('Codex 未连接'); },
-    tailnetOrigin:'https://demo.example.ts.net'});
+    tailnetOrigin:'https://demo.example.ts.net',
+    inspect:async()=>({ready:true,checks:[{label:'PAW 账号版',status:'ok',note:'已启用开机自启。'}]})});
   const {accounts} = app;
   const password = randomBytes(20).toString('hex');
   const enrollment = await accounts.enroll({username:'admin',invite:accounts.setup().code,password});
@@ -46,7 +47,7 @@ test('账号安全页从真实接口补发恢复码，校验旧码、关闭提�
   const $ = id => document.getElementById(id);
   const calls = [];
   globalThis.fetch = (path,options={}) => {
-    assert.match(path,/^\/api\/(me|chats|sessions|recovery-codes)$/);
+    assert.match(path,/^\/api\/(me|chats|sessions|recovery-codes|admin\/availability)$/);
     calls.push(path);
     const call = originalFetch(url+path,{...options,headers:{origin:url,cookie,...options.headers}});
     pending.add(call);
@@ -62,8 +63,18 @@ test('账号安全页从真实接口补发恢复码，校验旧码、关闭提�
   assert.equal($('sessions').children.length,2);
   let pixels=0;
   window.HTMLCanvasElement.prototype.getContext = () => ({fillRect(){ pixels++; }});
+  assert.equal($('server-check').hidden,false);
+  assert.ok(!calls.includes('/api/admin/availability'));
+  await $('server-check').onclick();
+  assert.match($('modal-body').textContent,/已配置常驻/);
+  assert.match($('modal-body').textContent,/当前使用本机地址/);
+  assert.match($('modal-body').textContent,/PAW 账号版/);
+  await $('modal-body').querySelector('button').onclick();
+  assert.equal(calls.filter(path=>path==='/api/admin/availability').length,2);
+  $('close').click();
   assert.equal($('phone-guide').hidden,false);
   $('phone-guide').click();
+  assert.equal($('open-private').href,'https://demo.example.ts.net/');
   assert.equal($('phone-url').textContent,'https://demo.example.ts.net/');
   assert.equal($('phone-device').textContent,'demo');
   assert.ok(pixels>100);

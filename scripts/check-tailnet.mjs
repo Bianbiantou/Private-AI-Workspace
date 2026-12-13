@@ -1,68 +1,136 @@
-// Check the local device's Serve route only. Do not print peer names, logins, IPs or responses.
-import {execFileSync} from 'node:child_process';
-import {get} from 'node:https';
-import {validateOrigin} from '../tailnet.mjs';
+// Read-only diagnostics. Keep unit properties, peers, logins, IPs and stderr off the wire.
+import {execFile} from 'node:child_process';
+import {readFileSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {parseEnv,promisify} from 'node:util';
+import {probeHttps,tailnetAddress,validateOrigin} from './private-https.mjs';
 
-const command = (name,...args) => execFileSync(name,args,{
-  encoding:'utf8',timeout:10000,stdio:['ignore','pipe','pipe'],maxBuffer:4*1024*1024
-}).trim();
-const status = (...args) => JSON.parse(command('tailscale',...args,'status','--json'));
-const verify = (ok,message) => { if (!ok) throw new Error(message); };
-function request(hostname, address, path) {
-  return new Promise((resolve,reject) => {
-    const req = get({hostname,port:443,path,agent:false,family:4,servername:hostname,
-      lookup:(_,options,cb) => cb(null,address,4),timeout:9000},res => {
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data',chunk => {
-        body += chunk;
-        if (body.length > 8192) req.destroy(new Error());
-      });
-      res.on('error',reject);
-      res.on('end',() => resolve({status:res.statusCode,body}));
-    });
-    req.on('timeout',() => req.destroy(new Error()));
-    req.on('error',reject);
-  });
+const exec = promisify(execFile);
+async function command(name,...args) {
+  const {stdout} = await exec(name,args,{timeout:4000,maxBuffer:4*1024*1024,windowsHide:true});
+  return stdout.trim();
 }
 
-async function check() {
-  verify(process.platform==='linux','请在运行账号版的 Debian 终端执行。');
-  let current,route;
-  try { current = status(); route = status('serve'); }
-  catch { throw new Error('无法取得 Tailscale 状态，请检查客户端和服务。'); }
-  verify(current.BackendState==='Running','Tailscale 未连接，请先检查服务器的登录状态。');
+const item = (label,status,note) => ({label,status,note});
+const unknown = label => item(label,'unknown','无法读取状态，请在 Debian 终端核对。');
+
+async function unit(run,name,user = true) {
+  const result = await run('systemctl',...(user ? ['--user'] : []),'show',name+'.service',
+    '-p','ActiveState','-p','UnitFileState','-p','MainPID');
+  return Object.fromEntries(result.split('\n').map(line=>line.split('=')));
+}
+
+function service(label,info) {
+  if (!info?.ActiveState) return unknown(label);
+  if (info.ActiveState !== 'active') return item(label,'warning','当前未运行，请检查服务。');
+  if (info.UnitFileState !== 'enabled') return item(label,'warning','正在运行，尚未确认开机自启。');
+  return item(label,'ok','运行中，已启用开机自启。');
+}
+
+async function proxyCheck(run,proxy) {
+  const label = 'Codex 代理';
+  if (!proxy) return item(label,'skip','未指定 PAW 本机代理。');
+  const port = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(proxy)?.[1];
+  if (!port || Number(port)>65535) return item(label,'warning','请核对服务的本机代理配置。');
+  const [info,sockets] = await Promise.all([
+    unit(run,'mihomo'),run('ss','-H','-ltnp','sport = :'+port)
+  ]);
+  if (!sockets) return item(label,'warning','代理端口没有监听，网页可用时对话仍可能失败。');
+  const owned = Number(info.MainPID)>0 && sockets.split('\n').some(line =>
+    line.split(/\s+/).includes('127.0.0.1:'+port) && line.includes('pid='+info.MainPID+','));
+  if (!owned) return item(label,'unknown','端口已有监听，无法确认由本机 Mihomo 提供。');
+  return service('Mihomo 代理',info);
+}
+
+async function privateRoute(run,expected,probe) {
+  const label = '私网 HTTPS';
+  if (expected === '') return {check:item(label,'warning','服务器尚未配置私网网址。')};
+  const [current,route] = await Promise.all([
+    run('tailscale','status','--json').then(JSON.parse),
+    run('tailscale','serve','status','--json').then(JSON.parse)
+  ]);
+  if (current.BackendState !== 'Running') return {check:item(label,'warning','请检查服务器的 Tailscale 登录和连接。')};
   const name = current.Self?.DNSName?.replace(/\.$/,'');
   const origin = validateOrigin('https://'+name);
-  const address = current.Self?.TailscaleIPs?.find(ip => /^100\./.test(ip));
-  verify(address && current.CertDomains?.includes(name),'未找到本机的 Tailscale 地址或证书域名。');
-  verify(!Object.values(route?.AllowFunnel || {}).some(Boolean),'发现公网 Funnel 配置，请先核对并关闭不需要的公网入口。');
-  verify(route?.TCP?.['443']?.HTTPS && route?.Web?.[name+':443']?.Handlers?.['/']?.Proxy==='http://127.0.0.1:14312',
-    '账号版的私网转发尚未开启或目标不匹配。请运行 tailscale serve status 核对。');
-  let setup,me;
-  try {
-    setup = await request(name,address,'/api/setup');
-    me = await request(name,address,'/api/me');
-  } catch { throw new Error('HTTPS 连接未成功，请检查证书、服务器时间、网络和 Tailscale 服务。'); }
-  let info;
-  try { info = JSON.parse(setup.body); } catch {}
-  verify(setup.status===200 && info?.tailnet && info?.initialized && me.status===401,
-    '未通过私网来源、管理员状态或匿名访问检查。请检查 paw-private 的运行状态和私网域名配置。');
-  console.log('账号版私网地址 ' + origin + '/');
-  console.log('HTTPS 证书正常，账号版已初始化，匿名请求被拒绝，未启用公网 Funnel。');
-  const devices = Object.values(current.Peer || {}).filter(p => /^(iOS|iPadOS|Android)$/i.test(p.OS));
-  const online = devices.filter(p => p.Online).length;
-  console.log('服务器可见的手机在线数 ' + online + ' / ' + devices.length);
-  if (!online) console.log('手机请打开 Tailscale，连接同一私网，确认列表中有 ' + name.split('.')[0] + '。');
-  try {
-    const persistent = command('loginctl','show-user',String(process.getuid()),'-p','Linger','--value')==='yes'
-      && command('systemctl','--user','is-enabled','paw-private.service')==='enabled';
-    if (persistent) console.log('用户服务已设置为常驻，SSH 断开后可继续提供服务。');
-    else console.log('未确认服务常驻，退出 Debian 登录后可能停机。');
-  } catch { console.log('未确认服务自启状态。'); }
+  const address = current.Self?.TailscaleIPs?.find(tailnetAddress);
+  if (!address || !current.CertDomains?.includes(name) || (expected && origin !== expected)) {
+    return {check:item(label,'warning','请核对私网地址、证书域名和 PAW 中的网址。')};
+  }
+  if (Object.values(route?.AllowFunnel || {}).some(Boolean)) {
+    return {check:item(label,'warning','检测到公网 Funnel，请核对并关闭不需要的入口。')};
+  }
+  if (!route?.TCP?.['443']?.HTTPS || route?.Web?.[name+':443']?.Handlers?.['/']?.Proxy !== 'http://127.0.0.1:14312') {
+    return {check:item(label,'warning','请检查 Tailscale Serve 的 443 转发是否指向本机 14312。')};
+  }
+  if (!await probe(origin,address).catch(()=>false)) {
+    return {check:item(label,'warning','私网请求未通过，请检查证书、账号初始化和访问限制。')};
+  }
+  const phones = Object.values(current.Peer || {}).filter(p=>/^(iOS|iPadOS|Android)$/i.test(p.OS));
+  return {check:item(label,'ok','转发及证书正常，匿名访问受限。'),
+    origin,online:phones.filter(p=>p.Online).length,total:phones.length};
 }
 
-check().catch(error => {
-  console.error(error.message);
-  process.exitCode=1;
-});
+export async function inspectServer({origin,proxy,pid,run = command,probe = probeHttps,
+  uid = process.getuid?.(),platform = process.platform} = {}) {
+  if (platform !== 'linux' || !uid) {
+    return {checks:[item('运行环境','unknown','请在运行账号版的 Debian 普通用户下检查。')]};
+  }
+  const [linger,app,tailscale,route,connection] = await Promise.all([
+    run('loginctl','show-user',String(uid),'-p','Linger','--value').catch(()=>null),
+    unit(run,'paw-private').catch(()=>null),
+    unit(run,'tailscaled',false).catch(()=>null),
+    privateRoute(run,origin,probe).catch(()=>({check:unknown('私网 HTTPS')})),
+    proxyCheck(run,proxy).catch(()=>unknown('Codex 代理'))
+  ]);
+  const checks = [
+    linger==='yes' ? item('退出后常驻','ok','已开启 Linger，无需保持 SSH 登录。') :
+      linger==='no' ? item('退出后常驻','warning','最后一个登录会话退出后，用户服务可能停止。') : unknown('退出后常驻'),
+    pid && app?.MainPID && Number(app.MainPID)!==pid ?
+      item('PAW 账号版','unknown','当前网页进程与 Debian 账号服务不一致。') : service('PAW 账号版',app),
+    service('Tailscale',tailscale),route.check,connection
+  ];
+  return {checks,ready:checks.every(c=>c.status==='ok' || c.status==='skip'),route};
+}
+
+// The web endpoint is opt-in per click. Requests during one probe share its
+// result. Only the fixed labels, statuses and advice leave the server.
+export function serverDiagnostics(origin,inspect = inspectServer) {
+  let pending;
+  return () => {
+    if (!pending) {
+      pending = inspect({origin,proxy:process.env.PAW_CODEX_PROXY,pid:process.pid})
+        .then(({checks,ready})=>({checks,ready:!!ready}))
+        .finally(()=>{pending = null;});
+    }
+    return pending;
+  };
+}
+
+function configuredProxy() {
+  if (process.env.PAW_CODEX_PROXY !== undefined) return process.env.PAW_CODEX_PROXY;
+  try {
+    const file = join(homedir(),'.config/private-ai-workspace/service.env');
+    return parseEnv(readFileSync(file,'utf8')).PAW_CODEX_PROXY;
+  } catch(error) {
+    if (error.code !== 'ENOENT') throw new Error('无法读取账号服务的代理设置。');
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
+  try {
+    const {checks,ready,route} = await inspectServer({proxy:configuredProxy()});
+    for (const {label,status,note} of checks) {
+      console.log('['+({ok:'正常',warning:'请检查',unknown:'未确认',skip:'未配置'})[status]+'] '+label+' · '+note);
+    }
+    if (route?.origin) {
+      console.log('账号版私网地址 '+route.origin+'/');
+      console.log('服务器可见的手机在线数 '+route.online+' / '+route.total);
+    }
+    if (!route?.origin || (process.argv.includes('--strict') && !ready)) process.exitCode=1;
+  } catch(error) {
+    console.error(error.message);
+    process.exitCode=1;
+  }
+}

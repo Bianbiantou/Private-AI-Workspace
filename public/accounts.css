@@ -62,7 +62,15 @@ code,pre {font:13px/1.7 var(--mono)}
 #manual-key,#phone-url {font-size:13px;color:var(--body);text-align:center}
 #manual-key summary {color:var(--accent-ink)}
 #secret,#phone-url,.invitation {display:block;padding:12px;border-radius:10px;background:var(--tint);color:var(--text);margin-top:10px;text-align:center;user-select:all}
-#copy-url,.invitation+.wide,#continue,#retry {margin-top:12px}
+.invitation+.wide,#continue,#retry {margin-top:12px}
+.private-actions {gap:8px;margin:12px 0 18px}
+.private-actions>* {flex:1 1 115px;padding-inline:8px}
+.availability :is(.ready,.attention) {padding:14px 16px;border-radius:14px;color:var(--aqua);background:var(--aqua-bg)}
+.availability .attention {color:var(--amber);background:var(--amber-bg)}
+.availability p {font-size:13px;margin-top:4px}
+.availability .row {padding-block:12px}
+.availability .badge::before {animation:none}
+.availability+.actions button {min-height:40px}
 .phone-steps {font-size:14px;color:var(--body);padding-left:20px}
 .phone-steps li+li {margin-top:8px}
 #backup-codes {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:20px 0 14px}

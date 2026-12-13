@@ -74,6 +74,8 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
   assert.ok($('#workspace-links [data-view=security]'));
   assert.equal($('#workspace-links [data-view=files]'),null);
   assert.ok($('#admin-tab').hidden);
+  assert.ok($('#server-check').hidden);
+  assert.ok($('#phone-guide').hidden);
   const input = $('#chat-input');
   assert.ok($('#chat-send').disabled);
   $('#quick-new').click();

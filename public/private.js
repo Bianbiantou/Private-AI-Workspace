@@ -168,12 +168,44 @@ function sessions(rows) {
       '退出该设备','此设备需要重新登录才能使用工作台。','退出',() => api('revoke',{id:item.id})))
   )));
 }
+$('server-check').onclick = async () => {
+  if (state.me?.role !== 'owner') return;
+  const body = dialog('服务器状态');
+  const report = el('div','','availability');
+  report.setAttribute('aria-live','polite');
+  const controls = el('div','','actions');
+  const retry = action('重新检查',check);
+  controls.append(retry);
+  if (state.me.mobileUrl) controls.append(action('私网访问',() => $('phone-guide').click(),'primary compact'));
+  body.append(report,controls);
+  async function check() {
+    retry.disabled = true;
+    report.replaceChildren(el('p','正在检查 Debian 服务和私网入口…','subtle'));
+    try {
+      const {ready,checks,tailnet} = await api('admin/availability');
+      if (!report.isConnected) return;
+      const summary = el('div','',ready ? 'ready' : 'attention');
+      summary.append(el('strong',ready ? '私网入口可用，已配置常驻' : '尚未确认全部服务能独立运行'),
+        el('p',tailnet ? '当前通过 Tailscale 访问，无需 Windows 转发。' :
+          '当前使用本机地址。如果通过 SSH 访问，关闭转发窗口后此地址将断开。'));
+      const badges = {ok:['正常','green'],warning:['请检查','queued'],unknown:['未确认',''],skip:['未配置','']};
+      report.replaceChildren(summary,...checks.map(({label:title,status,note}) => {
+        const [text,cls] = badges[status];
+        return between(label(title,note),el('span',text,'badge '+cls));
+      }),el('p','检查仅反映服务器当前配置，未测试重启、其他设备连接或实际对话。','subtle'));
+    } catch {
+      if (report.isConnected) report.replaceChildren(el('p','检查未完成，请确认网络连接和服务器版本后重试。','error'));
+    } finally { retry.disabled = false; }
+  }
+  await check();
+};
 $('phone-guide').onclick = () => {
   const url = state.me?.mobileUrl;
   if (!url || state.me.role !== 'owner') return;
-  const body = dialog('手机访问');
+  const body = dialog('私网访问');
   body.append($('phone-template').content.cloneNode(true));
   $('phone-url').textContent = url;
+  $('open-private').href = url;
   $('phone-device').textContent = new URL(url).hostname.split('.')[0];
   drawQR($('phone-qr'),url);
   $('copy-url').onclick = async () => {
@@ -502,6 +534,7 @@ async function refresh(reconnect = false) {
     if (state.me && me.sessionId !== state.me.sessionId) return leave();
     state.me = me;
     $('admin-tab').hidden = me.role !== 'owner';
+    $('server-check').hidden = me.role !== 'owner';
     $('phone-guide').hidden = me.role !== 'owner' || !me.mobileUrl;
     $('account-name').textContent = me.username;
     $('avatar').textContent = me.username[0].toUpperCase();

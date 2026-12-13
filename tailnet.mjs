@@ -1,15 +1,5 @@
 import {check} from './identity.mjs';
-
-const label = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
-const deviceOrigin = new RegExp('^https://' + label + '\\.' + label + '\\.ts\\.net$');
-
-// A single operator-configured origin. Never infer trust from client-supplied proxy headers.
-export function validateOrigin(value) {
-  if (typeof value !== 'string' || !deviceOrigin.test(value) || new URL(value).origin !== value) {
-    throw new Error('需要此设备完整的 Tailscale HTTPS 来源，不能包含路径、端口或通配符。');
-  }
-  return value;
-}
+export {validateOrigin} from './scripts/private-https.mjs';
 
 export function checkServe(req, origin) {
   const h = req.headers;
