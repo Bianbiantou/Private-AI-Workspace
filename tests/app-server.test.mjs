@@ -82,6 +82,19 @@ test('过滤其他轮次或异常的 Token 统计事件', async t => {
   assert.deepEqual(snapshots, [100]);
 });
 
+test('额度查询超时不打断对话，接收账号级通知和本轮生图结果',async t => {
+  const slow = await session(t,'slow-limits',{rpcTimeout:1000});
+  await assert.rejects(slow.rateLimits(),/响应超时/);
+  assert.equal((await slow.run(input)).status,'completed');
+  const c = await session(t,'image');
+  assert.equal((await c.rateLimits()).rateLimits.secondary.usedPercent,9);
+  const events = [],images = [];
+  await c.run({...input,onLimits:report => events.push(report.rateLimits.secondary.usedPercent),
+    onItem:item => { if (item.type === 'imageGeneration') images.push(item.id); }});
+  assert.deepEqual(events,[11]);
+  assert.deepEqual(images,['image-1']);
+});
+
 test('串行执行并等待中断的最终确认', async t => {
   const c = await session(t, 'wait');
   const started = Promise.withResolvers();

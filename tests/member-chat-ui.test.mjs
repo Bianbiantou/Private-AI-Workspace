@@ -18,7 +18,11 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
     delete globalThis.window;
     delete globalThis.document;
   });
-  const quota = {daily:40,today:1,queue:2};
+  const quota = {today:1,queue:2};
+  for (const box of document.querySelectorAll('dialog')) {
+    box.showModal = () => { box.open = true; };
+    box.close = () => { box.open = false; box.onclose?.(); };
+  }
   const model = {id:'example',name:'测试模型',efforts:['low','high'],defaultEffort:'high'};
   const conversations = [{id:'old',title:'旧对话'}];
   const writes = [];
@@ -28,6 +32,15 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
     if (body) writes.push({url,body});
     if (url === '/api/me') return Response.json({username:'guest',sessionId:'s',csrf:'token',role:'member'});
     if (url === '/api/sessions') return Response.json([]);
+    if (url.startsWith('/api/usage?days=')) {
+      const days = Number(url.split('=').at(-1));
+      const total = {messages:3,conversations:1,tokens:8500,images:1,completed:3,failed:0,stopped:0,pending:0,
+        weekDelta:2,sampled:2,measured:3};
+      return Response.json({days,start:Date.UTC(2026,10,30,16),limits:{week:{used:15},at:Date.now()},total,
+        activity:[{slot:0,...total}],models:[{model:'example',...total}],
+        conversations:[{id:'old',title:'旧对话',models:'example',...total}]});
+    }
+    if (url === '/api/images') return Response.json([{id:'art',conversationId:'old',title:'旧对话',caption:'画面'}]);
     if (['/api/chats','/api/chats?reconnect=1'].includes(url) && !body) return Response.json({quota,conversations,
       connection:connected ? {ok:true} : {ok:false,error:'无法读取 Codex 登录状态。'},models:connected ? [model] : []});
     if (url === '/api/chats') {
@@ -40,8 +53,8 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
     }
     const item = conversations.find(row => url === '/api/chats/'+row.id);
     assert.ok(item,url);
-    return Response.json({conversation:item, messages:[{created:Date.now(),status:'completed',model:model.id,effort:'high',
-      text:item.title,reply:'**答复**'}]});
+    return Response.json({conversation:{...item,messages:1,weekDelta:1,sampled:1}, messages:[{id:'art',created:Date.now(),
+      status:'completed',model:model.id,effort:'high',text:item.title,reply:'**答复**',tokens:8500,weekDelta:1,hasImage:true}]});
   };
   const key = (element,key,options={}) => element.dispatchEvent(new window.KeyboardEvent('keydown',
     {key,bubbles:true,cancelable:true,...options}));
@@ -115,4 +128,45 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
   await $('[data-view=chat]').onclick();
   assert.equal(input.value,'另一份草稿');
   assert.ok($('#account-tools #logout'));
+  assert.equal(input.maxLength,12000);
+  input.value = '字'.repeat(12001);
+  input.oninput();
+  assert.equal($('#chat-send').disabled,true);
+  assert.equal($('#length-hint').hidden,false);
+  input.value = '';
+  input.oninput();
+  await $('#thread-usage').onclick();
+  assert.match($('#explore-body').textContent,/已用 15%/);
+  assert.equal(document.querySelectorAll('.day-bars button').length,7);
+  await $('[data-days="30"]').onclick();
+  assert.equal(document.querySelectorAll('.day-bars button').length,30);
+  $('.metric-keys button:last-child').click();
+  $('.day-bars button').click();
+  assert.match($('.chart-focus').textContent,/周额度 约 2%/);
+  $('.breakdown-tabs button').click();
+  assert.match($('.breakdown').textContent,/example/);
+  $('.breakdown-tabs button:last-child').click();
+  await $('button.usage-line').onclick();
+  assert.equal($('#explore').open,false);
+  assert.match($('#chat-log').textContent,/8,500 Token · 周额度 约 1%/);
+  await $('#open-images').onclick();
+  $('.gallery .image-thumb').click();
+  assert.equal($('#preview').open,true);
+  assert.equal($('#preview a').getAttribute('href'),'/api/images/art?download');
+  $('#preview-close').click();
+  $('.gallery-head button').click();
+  assert.equal($('#image-toggle').getAttribute('aria-pressed'),'true');
+  $('#image-ratio').value = '2:3';
+  $('#image-ratio').onchange();
+  $('.starters button').click();
+  assert.match(input.value,/摄影/);
+  await $('#chat-list .conversation:last-child').onclick();
+  assert.equal($('#image-toggle').getAttribute('aria-pressed'),'false');
+  await $('#quick-new').onclick();
+  assert.equal($('#image-ratio').value,'2:3');
+  await send();
+  assert.equal(writes.at(-1).body.imageRatio,'2:3');
+  $('#leave-image').click();
+  assert.equal($('#image-toggle').getAttribute('aria-pressed'),'false');
+  assert.equal(window.localStorage.length + window.sessionStorage.length,0);
 });

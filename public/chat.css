@@ -16,6 +16,10 @@
   --panel-shadow:0 4px 20px #0001;
 }
 .chat-layout button:disabled {cursor:default}
+:root[data-accent]:not([data-accent=default]) .chat-layout {
+  --bubble:color-mix(in srgb,var(--accent) 13%,var(--surface));
+  --hover:color-mix(in srgb,var(--accent) 11%,var(--desk));
+}
 .chat-layout :is(.icon-btn,.copy-reply) {border-radius:11px}
 .chat-layout .icon-btn .line-icon {width:21px;height:21px}
 .chat-layout .icon-btn:hover {background:var(--hover)}

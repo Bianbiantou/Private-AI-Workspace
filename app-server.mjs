@@ -135,11 +135,16 @@ export class AppServer {
     this.#child.stdin.write(JSON.stringify(message) + '\n');
   }
 
-  #rpc(method, params) {
+  #rpc(method, params, optionalTimeout) {
     return new Promise((resolve, reject) => {
       const id = this.#next++;
       this.#write({id, method, params});
-      const timer = setTimeout(() => this.close(new Error(method + ' 响应超时，结果待核对。')), this.rpcTimeout);
+      const timer = setTimeout(() => {
+        // Optional telemetry must never tear down an active conversation.
+        if (!optionalTimeout) return this.close(new Error(method + ' 响应超时，结果待核对。'));
+        this.#pending.delete(id);
+        reject(new Error(method + ' 响应超时'));
+      }, optionalTimeout ?? this.rpcTimeout);
       this.#pending.set(id, {resolve, reject, timer, method});
     });
   }
@@ -166,9 +171,14 @@ export class AppServer {
       } else p.resolve(result);
       return;
     }
+    if (method === 'account/rateLimits/updated') this.#active?.onLimits?.(params);
     if (params?.threadId && params.threadId === this.#active?.threadId) {
       this.#active.notify(method, params);
     }
+  }
+
+  rateLimits() {
+    return this.#rpc('account/rateLimits/read', {excludeResetCreditDetails:true}, Math.min(5000,this.rpcTimeout));
   }
 
   async account({statusOnly = false} = {}) {
@@ -232,7 +242,7 @@ export class AppServer {
     return this.#rpc('turn/interrupt', {threadId, turnId});
   }
 
-  async run({threadId, text, model, effort, onStart, onDelta, onUsage, onItem}) {
+  async run({threadId, text, model, effort, onStart, onDelta, onUsage, onItem, onLimits}) {
     if (this.#active) throw new Error('Codex 正在处理另一项任务。');
     const items = new Map(), early = [];
     const done = Promise.withResolvers();
@@ -265,7 +275,7 @@ export class AppServer {
         done.resolve(result);
       }
     };
-    this.#active = {threadId, notify, reject: done.reject};
+    this.#active = {threadId, notify, onLimits, reject: done.reject};
     try {
       const {turn} = await this.#rpc('turn/start', {
         threadId, input: [{type: 'text', text, text_elements: []}], model, effort

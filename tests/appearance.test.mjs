@@ -60,6 +60,11 @@ test('仅用户设置外观后持久化，存储被禁用时仍可切换',async 
     const dialog=document.querySelector('.appearance');
     dialog.querySelector('[value=dark]').click();
     assert.equal(root.dataset.theme,'dark');
+    dialog.querySelector('[value=green]').click();
+    assert.equal(root.dataset.accent,'green');
+    assert.equal(store.getItem('paw.accent'),blocked?null:'green');
+    dialog.querySelector('[value=default]').click();
+    assert.equal(root.dataset.accent,'default');
     dialog.querySelector('[role=switch]').click();
     assert.equal(store.getItem('paw.launch'),blocked?null:'off');
     assert.equal(store.getItem('paw.appearance'),blocked?null:'dark');

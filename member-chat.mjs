@@ -6,9 +6,9 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {check, RequestError} from './identity.mjs';
 import {validId} from './jobs.mjs';
 import {AppServer} from './app-server.mjs';
+import {codexWindows, LimitSampler, migrateChat, todayStart, usageReport, weeklyChange} from './chat-usage.mjs';
+import {generatedImage, imageHistory, imagePrompt, ratios} from './chat-images.mjs';
 
-const day = 86400000;
-const dailyDefault = 40;
 const queueDefault = 2;
 const catalogLifetime = 60_000;
 const open = "status IN ('queued','running')";
@@ -55,6 +55,7 @@ export function safeCause(error) {
 
 // 成员共用管理员的 Codex 登录。每个对话使用与个人版相同的可写工作区，目录按成员隔离。
 export class MemberChat {
+  #limits = new LimitSampler();
   #worker;
   #catalogExpires = 0;
   #retryAfter = 0;
@@ -93,8 +94,8 @@ export class MemberChat {
           UNIQUE(user_id, client_id)
         );
         CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_id, created);
-        CREATE TABLE IF NOT EXISTS chat_limits (user_id TEXT PRIMARY KEY, daily_limit INTEGER NOT NULL);
       `);
+      this.#transaction(() => migrateChat(this.db));
       this.db.prepare(`UPDATE messages SET status='interrupted', ended=?, error='服务已中断，请再发送一次。' WHERE status='running'`).run(now());
     } catch (error) {
       this.db?.close();
@@ -113,9 +114,6 @@ export class MemberChat {
       throw error;
     }
   }
-  #dayStart() {
-    return Math.floor((this.now() + day / 3) / day) * day - day / 3;
-  }
   #publicConversation(row) {
     return {id: row.id, title: row.title, created: row.created, updated: row.updated};
   }
@@ -123,7 +121,8 @@ export class MemberChat {
     return {
       id: row.id, conversationId: row.conversation_id, status: row.status, text: row.text,
       reply: row.reply, model: row.model, effort: row.effort, error: row.error,
-      created: row.created, ended: row.ended
+      created: row.created, ended: row.ended, tokens: row.tokens, weekDelta: row.week_delta,
+      imageRatio: row.image_ratio, hasImage: Boolean(row.has_image)
     };
   }
   #directory(userId, conversationId) {
@@ -144,28 +143,33 @@ export class MemberChat {
       .run(status, error, clip(reply), this.now(), id);
   }
   #stopActive(messageId) {
+    this.#cancelRequested.add(messageId);
     const active = this.#active;
     if (!active || active.id !== messageId) return;
-    this.#cancelRequested.add(messageId);
     const stop = active.turnId
       ? this.client.interrupt(active.threadId, active.turnId).catch(() => this.client.close())
       : this.client.close();
     void Promise.resolve(stop).catch(() => {});
   }
   quota(user) {
-    const start = this.#dayStart();
-    const counts = this.db.prepare(`SELECT count(*) AS today,
-      count(*) FILTER (WHERE ${open}) AS pending FROM messages WHERE user_id=? AND created>=?`).get(user.id, start);
+    const start = todayStart(this.now());
+    const {today} = this.db.prepare('SELECT count(*) AS today FROM messages WHERE user_id=? AND created>=?').get(user.id, start);
     const pending = this.db.prepare(`SELECT count(*) AS pending FROM messages WHERE user_id=? AND ${open}`).get(user.id).pending;
     const {tokens} = this.db.prepare('SELECT coalesce(sum(spent + tokens),0) AS tokens FROM conversations WHERE user_id=?').get(user.id);
-    const saved = this.db.prepare('SELECT daily_limit FROM chat_limits WHERE user_id=?').get(user.id);
-    return {today: counts.today, pending, daily: saved?.daily_limit ?? dailyDefault, queue: queueDefault, tokens};
+    return {today, pending, queue: queueDefault, tokens};
   }
-  limit(userId, daily) {
-    check(Number.isInteger(daily) && daily >= 1 && daily <= 500, '每日对话额度需在 1 至 500 之间。');
-    check(this.accounts.users().some(user => user.id === userId), '账号不存在。', 404);
-    this.db.prepare(`INSERT INTO chat_limits(user_id, daily_limit) VALUES(?,?)
-      ON CONFLICT(user_id) DO UPDATE SET daily_limit=excluded.daily_limit`).run(userId, daily);
+  async usage(user, days) {
+    const limits = await this.#limits.read(this.client, this.now, 60000);
+    return usageReport(this.db, user.id, days, this.now(), limits);
+  }
+  images(user) {
+    return imageHistory(this.db,user.id);
+  }
+  image(user, id) {
+    const image = this.db.prepare(`SELECT mime,content FROM chat_images i JOIN messages m ON i.message_id=m.id
+      WHERE m.user_id=? AND m.id=?`).get(user.id,id);
+    check(image,'图片不存在。',404);
+    return image;
   }
   recent() {
     return this.db.prepare(`SELECT id, user_id AS userId, status, model, created, started, ended
@@ -177,7 +181,10 @@ export class MemberChat {
     for (let attempt = 0; ; attempt++) {
       if (this.#stopping) throw new Error('服务正在关闭。');
       try {
-        if (!this.client || this.client.closed) this.client = await this.connect({cwd: this.workspaceRoot});
+        if (!this.client || this.client.closed) {
+          this.client = await this.connect({cwd: this.workspaceRoot});
+          this.#limits = new LimitSampler();
+        }
         if (this.#stopping) {
           await this.client.close();
           throw new Error('服务正在关闭。');
@@ -241,13 +248,18 @@ export class MemberChat {
   }
   history(user, id) {
     if (!validId(id)) throw new RequestError(404, '对话不存在。');
-    const conversation = this.db.prepare('SELECT id,title,created,updated FROM conversations WHERE id=? AND user_id=?').get(id, user.id);
+    const conversation = this.db.prepare('SELECT id,title,created,updated,tokens+spent AS tokens FROM conversations WHERE id=? AND user_id=?').get(id, user.id);
     check(conversation, '对话不存在。', 404);
-    const total = this.db.prepare('SELECT count(*) AS n FROM messages WHERE conversation_id=? AND user_id=?').get(id, user.id).n;
-    const messages = this.db.prepare(`SELECT id,conversation_id,status,text,reply,model,effort,error,created,ended
+    const summary = this.db.prepare(`SELECT count(*) AS messages,
+      sum(week_delta) FILTER (WHERE week_reset>:now) AS weekDelta,
+      count(week_delta) FILTER (WHERE week_reset>:now) AS sampled
+      FROM messages WHERE conversation_id=? AND user_id=?`).get({now:this.now()},id,user.id);
+    const messages = this.db.prepare(`SELECT id,conversation_id,status,text,reply,model,effort,error,created,ended,
+      tokens,week_delta,image_ratio,EXISTS(SELECT 1 FROM chat_images WHERE message_id=messages.id) AS has_image
       FROM messages WHERE conversation_id=? AND user_id=? ORDER BY rowid DESC LIMIT 200`).all(id, user.id)
       .reverse().map(row => this.#publicMessage(row));
-    return {conversation: this.#publicConversation(conversation), messages, truncated: total > messages.length, quota: this.quota(user)};
+    return {conversation: {...this.#publicConversation(conversation), ...summary, tokens:conversation.tokens},
+      messages, truncated: summary.messages > messages.length, quota: this.quota(user)};
   }
   create(user) {
     const id = randomUUID(), now = this.now();
@@ -256,9 +268,10 @@ export class MemberChat {
     this.changed(user.id);
     return this.#publicConversation(this.db.prepare('SELECT id,title,created,updated FROM conversations WHERE id=?').get(id));
   }
-  async send(user, {id, conversationId, text, model, effort}) {
+  async send(user, {id, conversationId, text, model, effort, imageRatio = null}) {
     check(validId(id) && validId(conversationId), '记录编号无效。');
     check(typeof text === 'string' && text.trim() && text.length <= 12000, '请输入 1 至 12000 字的消息。');
+    check(imageRatio === null || ratios.includes(imageRatio), '请选择有效的图片比例。');
     check(typeof model === 'string' && model.length <= 100 && typeof effort === 'string' && effort.length <= 40, '请选择模型和推理强度。');
     try { await this.refresh(); }
     catch (error) { throw new RequestError(503, safeCause(error)); }
@@ -271,16 +284,15 @@ export class MemberChat {
       const previous = this.db.prepare('SELECT * FROM messages WHERE user_id=? AND client_id=?').get(user.id, id);
       if (previous) {
         check(previous.conversation_id === conversationId && previous.text === text &&
-          previous.model === model && previous.effort === effort, '此编号已用于另一条消息。', 409);
+          previous.model === model && previous.effort === effort && previous.image_ratio === imageRatio, '此编号已用于另一条消息。', 409);
         return previous;
       }
       const quota = this.quota(user);
-      check(quota.today < quota.daily, '今日对话额度已用完。', 429);
       check(quota.pending < quota.queue, '还有未完成的对话，请等待回复后再发送。', 429);
       const now = this.now();
       const prior = this.db.prepare('SELECT count(*) AS n FROM messages WHERE conversation_id=?').get(conversationId).n;
-      this.db.prepare(`INSERT INTO messages(id,user_id,conversation_id,client_id,status,text,model,effort,created)
-        VALUES(?,?,?,?,'queued',?,?,?,?)`).run(randomUUID(), user.id, conversationId, id, text, model, effort, now);
+      this.db.prepare(`INSERT INTO messages(id,user_id,conversation_id,client_id,status,text,model,effort,created,image_ratio)
+        VALUES(?,?,?,?,'queued',?,?,?,?,?)`).run(randomUUID(), user.id, conversationId, id, text, model, effort, now, imageRatio);
       this.db.prepare('UPDATE conversations SET title=?, updated=? WHERE id=?')
         .run(!prior && conversation.title === '新对话' ? titleFrom(text) : conversation.title, now, conversationId);
       return this.db.prepare('SELECT * FROM messages WHERE user_id=? AND client_id=?').get(user.id, id);
@@ -302,7 +314,8 @@ export class MemberChat {
   }
   disable(userId) {
     this.db.prepare(`UPDATE messages SET status='cancelled', ended=?, error='账号已停用。' WHERE user_id=? AND status='queued'`).run(this.now(), userId);
-    if (this.#active?.userId === userId) this.#stopActive(this.#active.id);
+    const running = this.db.prepare("SELECT id FROM messages WHERE user_id=? AND status='running'").get(userId);
+    if (running) this.#stopActive(running.id);
     this.changed(userId);
   }
   async #execute(row) {
@@ -330,20 +343,38 @@ export class MemberChat {
         }
       }
       if (this.db.prepare('SELECT status FROM messages WHERE id=?').get(row.id).status !== 'running') return;
-      const thread = await this.client.thread({cwd, model: row.model, writable: true, ...(remoteId && {threadId: remoteId})});
+      const [thread,before] = await Promise.all([
+        this.client.thread({cwd, model:row.model, writable:true, ...(remoteId && {threadId: remoteId})}),
+        this.#limits.read(this.client, this.now, 3000)
+      ]);
       if (!thread?.cwd || !samePath(realpathSync(thread.cwd), cwd)) throw new Error('对话目录不匹配。');
       if (!remoteId) this.db.prepare('UPDATE conversations SET remote_id=? WHERE id=?').run(thread.id, conversation.id);
+      const baseline = remoteId ? conversation.tokens : 0;
+      if (this.#stopping || this.#cancelRequested.has(row.id)) return this.#finish(row.id,'interrupted','已停止。');
       this.#active = {id: row.id, userId: row.user_id, threadId: thread.id, turnId: ''};
+      let image, reportedWeek;
       const result = await this.client.run({
-        threadId: thread.id, text: memberPrompt(row.text), model: row.model, effort: row.effort,
+        threadId: thread.id, model: row.model, effort: row.effort,
+        text: row.image_ratio ? imagePrompt(row.text,row.image_ratio) : memberPrompt(row.text),
+        onItem: item => { image ??= generatedImage(item,thread.id); },
+        onLimits: report => { reportedWeek = codexWindows(report,this.now())?.week ?? reportedWeek; },
         onStart: turnId => {
           if (this.#active?.id === row.id) this.#active.turnId = turnId;
-          this.db.prepare('UPDATE messages SET turn_id=? WHERE id=?').run(turnId, row.id);
+          this.#transaction(() => {
+            this.db.prepare('UPDATE messages SET turn_id=? WHERE id=?').run(turnId, row.id);
+            this.db.prepare('UPDATE conversations SET token_gap=1 WHERE id=?').run(conversation.id);
+          });
         },
         onUsage: total => {
-          if (Number.isSafeInteger(total) && total >= 0) {
-            this.db.prepare('UPDATE conversations SET tokens=? WHERE id=? AND tokens<?').run(total, conversation.id, total);
-          }
+          if (!Number.isSafeInteger(total) || total < baseline) return;
+          this.#transaction(() => {
+            this.db.prepare('UPDATE conversations SET tokens=max(tokens,?),token_gap=0 WHERE id=?').run(total, conversation.id);
+            // The first cumulative reading after a missing turn establishes
+            // a new baseline. It cannot be attributed to this turn alone.
+            if (!remoteId || !conversation.token_gap) {
+              this.db.prepare('UPDATE messages SET tokens=max(coalesce(tokens,0),?) WHERE id=?').run(total - baseline,row.id);
+            }
+          });
         },
         onDelta: delta => {
           if (typeof delta !== 'string') return;
@@ -358,9 +389,29 @@ export class MemberChat {
       const cancelled = this.#cancelRequested.has(row.id) || this.#stopping;
       const status = cancelled ? 'interrupted' : result.status === 'completed' ? 'completed' :
         result.status === 'interrupted' ? 'interrupted' : 'failed';
-      const reply = status === 'failed' ? '' : clip(result.reply || partial);
+      const reply = status === 'failed' ? '' : clip(result.reply || (image ? '' : partial));
       const error = status === 'completed' ? '' : status === 'interrupted' ? '已停止。' : (result.error || '对话没有完成，请稍后再试。');
-      this.#finish(row.id, status, error, reply);
+      if (status === 'completed' && row.image_ratio && !image) {
+        this.#finish(row.id,'failed','未收到可显示的图片。请检查 Codex 生图权限或更换模型。',reply);
+      } else {
+        this.#transaction(() => {
+          if (status === 'completed' && image) {
+            this.db.prepare('INSERT INTO chat_images(message_id,mime,content) VALUES(?,?,?)').run(row.id,image.mime,image.content);
+          }
+          this.#finish(row.id, status, error, reply);
+        });
+      }
+      // Deliver the result before waiting for optional account telemetry.
+      // Keep the queue serial until the boundary has been sampled.
+      if (before?.week && !this.#stopping) {
+        this.changed(row.user_id);
+        const after = await this.#limits.read(this.client, this.now);
+        const week = after?.week ?? reportedWeek;
+        const change = weeklyChange(before.week,week);
+        if (change !== null && Math.min(week.reset,before.week.reset) > this.now()) {
+          this.db.prepare('UPDATE messages SET week_delta=?, week_reset=? WHERE id=?').run(change,week.reset,row.id);
+        }
+      }
     } catch (error) {
       const status = this.db.prepare('SELECT status FROM messages WHERE id=?').get(row.id)?.status;
       if (status === 'running' || status === 'queued') {

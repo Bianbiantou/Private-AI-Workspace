@@ -11,7 +11,7 @@ test('账号版登录页、安装清单、断网提示和工作台均不再提�
   }
 });
 
-test('管理员登录后直达对话，成员管理只修改对话额度', async t => {
+test('管理员登录后直达对话，成员管理保留统计并移除额度表单', async t => {
   const {window} = new JSDOM(source('private.html'),{url:'http://127.0.0.1:4311/'});
   const {document} = window;
   const $ = selector => document.querySelector(selector);
@@ -24,20 +24,14 @@ test('管理员登录后直达对话，成员管理只修改对话额度', async
     delete globalThis.window;
     delete globalThis.document;
   });
-  const chat = {today:2,pending:1,daily:40};
+  const chat = {today:2,pending:1,tokens:900};
   const owner = {id:'owner',role:'owner',username:'admin',sessions:1,chat};
   const calls = [];
-  const writes = [];
-  globalThis.fetch = async (url,options) => {
+  globalThis.fetch = async url => {
     calls.push(url);
     if (url === '/api/me') return Response.json({...owner,sessionId:'s',csrf:'token'});
     if (url === '/api/chats') return Response.json({quota:chat,models:[],conversations:[],connection:{ok:false}});
     if (url === '/api/admin/dashboard') return Response.json({users:[owner],invitations:[],chats:[]});
-    if (url === '/api/admin/limits') {
-      writes.push(JSON.parse(options.body));
-      chat.daily = writes.at(-1).chat;
-      return Response.json({ok:true});
-    }
     assert.fail(url);
   };
   $('#modal').showModal = function () { this.open = true; };
@@ -50,15 +44,12 @@ test('管理员登录后直达对话，成员管理只修改对话额度', async
   await $('#admin-tab').onclick();
   assert.equal($('#page-error').textContent,'');
   assert.equal($('#admin').hidden,false);
-  assert.match($('#members').textContent,/今日对话 2 \/ 40/);
+  assert.match($('#members').textContent,/今日消息 2 · 待回复 1/);
   await $('#members button').onclick();
-  const form = $('#modal-body form');
-  assert.equal(form.querySelectorAll('input').length,1);
-  form.querySelector('input').value = '62';
-  form.requestSubmit();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(writes,[{userId:owner.id,chat:62}]);
-  assert.match($('#members').textContent,/今日对话 2 \/ 62/);
+  assert.equal($('#modal-body form'),null);
+  assert.match($('#modal-body').textContent,/900 Token/);
+  $('#close').click();
   await $('[data-view=chat]').onclick();
-  assert.equal($('#chat-quota').textContent,'2 / 62');
+  assert.equal($('#chat-quota'),null);
+  assert.ok($('#open-usage'));
 });

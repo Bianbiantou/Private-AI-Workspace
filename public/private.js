@@ -1,6 +1,7 @@
 import {setupChat, resizeInput, copyReply} from './chat.js';
 import {showRecovery} from './recovery.js';
 import {drawQR} from './qr.js';
+import {setupInsights, imageButton, deltaLabel} from './insights.js';
 const $ = id => document.getElementById(id);
 const states = {queued:'排队中',running:'处理中',completed:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
 const efforts = {low:'低',medium:'中',high:'高',xhigh:'很高',max:'最高',ultra:'极高'};
@@ -104,24 +105,8 @@ function confirmAction(title,message,text,callback) {
 function memberSettings(user) {
   const body = dialog('管理成员');
   body.append(label(user.username,user.role === 'owner' ? '管理员' : user.disabled ? '已停用' : '普通成员'));
-  const form = el('form');
-  const row = el('label','每日对话上限（1 至 500）');
-  const chatDaily = el('input');
-  Object.assign(chatDaily,{type:'number',min:1,max:500,required:true,value:user.chat.daily});
-  row.append(chatDaily);
-  form.append(row);
-  const save = el('button','保存额度','primary');
-  form.append(save);
-  form.onsubmit = event => {
-    event.preventDefault();
-    void perform(save,async () => {
-      await api('admin/limits',{userId:user.id,chat:chatDaily.valueAsNumber});
-      close();
-      toast('额度已更新。');
-      await refresh();
-    });
-  };
-  body.append(form);
+  body.append(el('p','累计 ' + user.chat.tokens.toLocaleString('zh-CN') + ' Token · 今日发送 ' +
+    user.chat.today + ' 条 · 待回复 ' + user.chat.pending + ' 条','subtle'));
   if (user.role === 'owner') return;
   const buttons = el('div','','actions');
   const title = user.disabled ? '启用账号' : '停用账号';
@@ -147,7 +132,7 @@ $('issue').onclick = () => perform($('issue'),async () => {
 function dashboard({users,invitations,chats}) {
   const names = new Map(users.map(u=>[u.id,u.username]));
   const sum = field => users.reduce((n,u) => n + u.chat[field],0);
-  const stats = [['启用账号',users.filter(u=>!u.disabled).length],['今日对话',sum('today')],
+  const stats = [['启用账号',users.filter(u=>!u.disabled).length],['今日消息',sum('today')],
     ['待回复',sum('pending')],['有效邀请',invitations.length]];
   $('stats').replaceChildren(...stats.map(([title,value]) => {
     const card = el('div',title,'stat');
@@ -156,7 +141,7 @@ function dashboard({users,invitations,chats}) {
   }));
   $('members').replaceChildren(...users.map(user => {
     const c = user.chat;
-    const description = '今日对话 ' + c.today + ' / ' + c.daily +
+    const description = '今日消息 ' + c.today +
       ' · 待回复 ' + c.pending + ' · ' + user.sessions + ' 个登录';
     return between(label(user.username,description),
       el('span',user.disabled ? '已停用' : user.role === 'owner' ? '管理员' : '成员', 'badge ' + (user.disabled ? 'failed' : 'green')),
@@ -274,6 +259,50 @@ const chatDrafts = new Map();
 const chatUI = setupChat({newChat:() => chooseChat(null), onSearch:listConversations});
 const workspaceNav = document.querySelector('.bar-inner nav');
 const identity = document.querySelector('.identity');
+const starters = document.querySelector('.starters');
+const chatPrompts = [...starters.children];
+const imagePrompts = [
+  ['胶片摄影','清晨的海边公路，一辆旧巴士驶过松林，35mm 胶片摄影，柔和的逆光和自然颗粒。'],
+  ['水彩插画','画一间藏在银杏树下的深夜书店，橱窗里亮着暖灯，湿画法水彩，保留纸张纹理。'],
+  ['极简海报','设计一张山野徒步海报，墨绿色山峰与一轮橙红色太阳，几何构图，大面积留白。'],
+  ['微缩世界','用黏土搭一座漂浮在云海上的微型天文台，圆顶敞开，柔软的晨光，移轴摄影。']
+].map(([name,prompt]) => {
+  const chip = el('button',name);
+  chip.type = 'button';
+  chip.title = prompt;
+  chip.onclick = () => {
+    if (!$('chat-input').value.trim() && !state.chatSending) {
+      $('chat-input').value = prompt;
+      $('chat-input').oninput();
+    }
+    $('chat-input').focus();
+  };
+  return chip;
+});
+function imageMode(enabled,ratio = 'auto') {
+  if (state.chatSending) return;
+  state.creating = enabled;
+  state.chatRequest = null;
+  $('chat').classList.toggle('creating',enabled);
+  $('image-toggle').setAttribute('aria-pressed',String(enabled));
+  $('image-ratio').value = ratio;
+  document.querySelector('.creation-options').hidden = !enabled;
+  document.querySelector('#welcome h2').textContent = enabled ? '想创作什么图片？' : '今天想聊点什么？';
+  $('chat-input').placeholder = enabled ? '描述画面、风格和细节' : '有问题，尽管问';
+  starters.replaceChildren(...(enabled ? imagePrompts : chatPrompts));
+  updateChatInput();
+}
+$('image-toggle').onclick = $('leave-image').onclick = () => {
+  imageMode(!state.creating);
+  $('chat-input').focus();
+};
+$('image-ratio').onchange = () => { state.chatRequest = null; };
+setupInsights({api,choose:chooseChat,closeDrawer:chatUI.closeDrawer,current:() => state.conversation,
+  create:() => {
+    void chooseChat(null);
+    imageMode(true);
+    $('chat-input').focus();
+  }});
 
 function listConversations() {
   chatUI.renderList(state.chatCatalog?.conversations || [],state.chatId,chooseChat);
@@ -282,9 +311,15 @@ function updateChatInput() {
   const input = $('chat-input');
   const busy = state.chatSending;
   const filled = !!input.value.trim();
+  const remaining = input.maxLength - input.value.length;
+  $('length-hint').hidden = remaining > 500;
+  $('length-hint').textContent = remaining > 0 ? '还可输入 ' + remaining + ' 字' : '已达 12,000 字上限，请分条发送';
   $('chat-form').classList.toggle('has-content',filled);
   $('chat-form').setAttribute('aria-busy',String(busy));
-  $('chat-send').disabled = busy || !filled || !state.chatCatalog?.connection?.ok || !$('chat-model').value;
+  $('chat-send').disabled = busy || !filled || remaining < 0 || !state.chatCatalog?.connection?.ok || !$('chat-model').value;
+  $('image-toggle').disabled = $('image-ratio').disabled = $('leave-image').disabled = busy;
+  $('chat-send').title = state.creating ? '生成图片' : '发送';
+  $('chat-send').setAttribute('aria-label',$('chat-send').title);
   input.readOnly = busy;
   $('chat-model').disabled = $('chat-effort').disabled = busy || !state.chatCatalog?.models?.length;
   resizeInput(input);
@@ -297,12 +332,13 @@ function chooseChat(item) {
   if (!item) $('chat-search').value = '';
   if (state.chatId !== next) {
     if (input.value) chatDrafts.set(state.chatId,{
-      text:input.value, request:state.chatRequest,
+      text:input.value, request:state.chatRequest, imageRatio:state.creating ? $('image-ratio').value : null,
       model:$('chat-model').value, effort:$('chat-effort').value
     });
     else chatDrafts.delete(state.chatId);
     const draft = chatDrafts.get(next);
     input.value = draft?.text ?? '';
+    imageMode(!!draft?.imageRatio,draft?.imageRatio || 'auto');
     const model = state.chatCatalog?.models?.find(row => row.id === draft?.model);
     state.chatRequest = null;
     if (model?.efforts.includes(draft.effort)) {
@@ -312,6 +348,9 @@ function chooseChat(item) {
       state.chatRequest = draft.request;
     }
     state.chatId = next;
+    state.conversation = null;
+    state.painted = [];
+    $('thread-usage').hidden = true;
     state.chatKey = '';
     $('chat-title').textContent = item?.title || '新对话';
     $('chat-error').textContent = '';
@@ -332,16 +371,19 @@ function chooseChat(item) {
 $('chat-info').onclick = () => {
   dialog('关于成员对话').append(
     el('p','你和其他成员共用管理员的 Codex 登录和模型额度。每个对话有独立目录，Codex 可在其中读写文件和执行命令。'),
-    el('p','对话仅支持文字，每条消息最多 12,000 字。'),
-    el('p','今日已用 ' + $('chat-quota').textContent + ' 条。额度在每天零点（UTC+8）重置。','subtle')
+    el('p','每条消息最多 12,000 字，每人最多 2 条待处理消息。图片使用 Codex 内置生图工具，画面比例为生成偏好。'),
+    el('p','用量分析按 UTC+8 统计。共享周额度按每轮前后的变化估算，存在取整和其他设备同时使用的误差。','subtle')
   );
 };
 async function paintChat(overview, detail) {
   state.chatCatalog = overview;
-  const quota = detail?.quota || overview.quota;
-  $('chat-quota').textContent = quota.today + ' / ' + quota.daily;
-  $('chat-progress').max = quota.daily;
-  $('chat-progress').value = Math.min(quota.today, quota.daily);
+  state.conversation = detail?.conversation;
+  const meter = $('thread-usage');
+  meter.hidden = !state.conversation?.messages;
+  if (!meter.hidden) {
+    meter.textContent = '本周期 ' + deltaLabel(state.conversation.weekDelta);
+    meter.title = '当前对话 · 本周期周额度已采样 ' + state.conversation.sampled + ' 条 · 点击查看用量';
+  }
   const connected = overview.connection?.ok;
   const checking = overview.connection?.checking;
   $('chat-health').textContent = connected ? 'Codex 已连接' : checking ? '正在连接…' : '未连接';
@@ -373,16 +415,32 @@ async function paintChat(overview, detail) {
   if (key === state.chatKey) return;
   state.chatKey = key;
   const switched = log.dataset.conversation !== state.chatId;
+  // Leave completed turns mounted during streaming. In particular, an
+  // authenticated no-store image should not be fetched on every delta.
+  let keep = 0;
+  const previous = state.painted || [];
+  if (!switched && state.truncated === detail?.truncated) {
+    while (keep < messages.length) {
+      const old = previous[keep], next = messages[keep];
+      if (!old?.id || old.id !== next.id || active(old) || old.weekDelta !== next.weekDelta) break;
+      keep++;
+    }
+  }
   const fragment = document.createDocumentFragment();
-  if (detail?.truncated) fragment.append(el('p','只显示最近 200 条消息。','subtle'));
-  for (const message of messages) {
+  if (!keep && detail?.truncated) fragment.append(el('p','只显示最近 200 条消息。','subtle'));
+  for (const message of messages.slice(keep)) {
     const mine = el('article','','message user');
     mine.append(el('pre', message.text), el('div', date(message.created) + ' · ' + message.model + ' · ' + (efforts[message.effort] || message.effort), 'meta'));
     const reply = el('article','','message assistant');
     reply.dataset.status = message.status;
-    reply.append(el('div','Codex · ' + states[message.status],'role'));
-    if (message.reply || !message.error) reply.append(await drawReply(message.reply, message.status));
+    reply.append(el('div','Codex · ' + (message.imageRatio && message.status === 'running' ? '正在生成图片…' : states[message.status]),'role'));
+    if (message.hasImage) reply.append(imageButton(message));
+    if (message.reply || (!message.hasImage && !message.error && !message.imageRatio)) reply.append(await drawReply(message.reply, message.status));
     if (message.error) reply.append(el('p',message.error,'meta'));
+    const usage = [];
+    if (message.tokens != null) usage.push(message.tokens.toLocaleString('zh-CN') + ' Token');
+    if (message.weekDelta != null) usage.push('周额度 ' + deltaLabel(message.weekDelta));
+    if (usage.length) reply.append(el('div',usage.join(' · '),'meta'));
     if (message.reply) reply.append(copyReply(message.reply,toast));
     fragment.append(mine, reply);
   }
@@ -390,7 +448,11 @@ async function paintChat(overview, detail) {
   const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   if (messages.length) log.dataset.conversation = state.chatId;
   else delete log.dataset.conversation;
-  log.replaceChildren(fragment);
+  const keptNodes = keep * 2 + (keep && detail?.truncated ? 1 : 0);
+  while (log.childElementCount > keptNodes) log.lastElementChild.remove();
+  log.append(fragment);
+  state.painted = messages;
+  state.truncated = detail?.truncated;
   if (switched || nearBottom) log.scrollTop = log.scrollHeight;
   chatUI.syncLatest();
 }
@@ -500,6 +562,7 @@ $('chat-form').onsubmit = async event => {
     // An interrupted HTTP response can leave a successfully queued message.
     state.chatRequest ??= crypto.randomUUID();
     await api('chats/send',{id:state.chatRequest, conversationId:state.chatId, text,
+      ...(state.creating && {imageRatio:$('image-ratio').value}),
       model:$('chat-model').value, effort:$('chat-effort').value});
     if (state.expired) return;
     $('chat-input').value = '';

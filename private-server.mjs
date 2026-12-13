@@ -13,6 +13,7 @@ import {checkServe, validateOrigin} from './tailnet.mjs';
 
 const root = import.meta.dirname;
 const files = new Map([
+  ['/insights.js','text/javascript'], ['/studio.css','text/css'],
   ['/chat.js','text/javascript'], ['/chat.css','text/css'], ['/companion.svg','image/svg+xml'],
   ['/design.css','text/css'], ['/appearance.js','text/javascript'],
   ['/identity.js','text/javascript'], ['/fold.js','text/javascript'],
@@ -185,6 +186,15 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
           res.write('retry: 5000\ndata: connected\n\n');
           return;
         }
+        if (path.startsWith('/api/images/')) {
+          const id = path.slice('/api/images/'.length);
+          if (!validId(id)) missing();
+          const {mime,content} = chat.image(session,id);
+          const disposition = url.searchParams.has('download') ? 'attachment' : 'inline';
+          res.writeHead(200,{'Content-Type':mime,'Content-Length':content.length,
+            'Content-Disposition':disposition + '; filename="PAW-' + id + '.' + mime.slice(6) + '"'});
+          return res.end(content);
+        }
         if (path.startsWith('/api/files/')) {
           const id = path.slice('/api/files/'.length);
           if (!validId(id)) missing();
@@ -197,6 +207,12 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
         // Detect an account change in another tab before rendering any workspace content.
         check(same(session.sessionId, req.headers['x-paw-session']), expired, 401);
         if (path === '/api/sessions') return json(res, accounts.sessions(session.id));
+        if (path === '/api/images') return json(res,chat.images(session));
+        if (path === '/api/usage') {
+          const days = Number(url.searchParams.get('days') ?? 7);
+          check(days === 7 || days === 30,'请选择最近 7 天或 30 天。');
+          return json(res,await chat.usage(session,days));
+        }
         if (path === '/api/admin/dashboard') {
           const board = jobs.admin();
           board.users = board.users.map(user => ({...user, chat: chat.quota(user)}));
@@ -277,10 +293,8 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
         check(!jobs.admin().tasks.some(task => task.status === 'running'), '请等待正在处理的任务结束。', 409);
         return json(res,await probe());
       } else if (owner && path === '/api/admin/limits') {
-        const hasFileLimits = body.daily !== undefined || body.queue !== undefined;
-        check(hasFileLimits || body.chat !== undefined, '请指定要更新的额度。');
-        if (hasFileLimits) accounts.limits(body.userId,body.daily,body.queue);
-        if (body.chat !== undefined) chat.limit(body.userId, body.chat);
+        check(body.chat === undefined, '每日对话限制已取消。');
+        accounts.limits(body.userId,body.daily,body.queue);
       } else if (owner && path === '/api/admin/disable') {
         accounts.disable(body.userId,body.disabled);
         if (body.disabled) {

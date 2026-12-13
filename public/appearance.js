@@ -3,14 +3,18 @@
   const root = document.documentElement;
   const dark = matchMedia('(prefers-color-scheme: dark)');
   const quiet = matchMedia('(prefers-reduced-motion: reduce)');
-  let scheme = 'system', auto = true;
+  const colors = {default:'默认',blue:'海蓝',green:'松绿',violet:'紫藤',rose:'蔷薇',orange:'橘子'};
+  let scheme = 'system', auto = true, color = 'default';
   try {
     const value = localStorage.getItem('paw.appearance');
     if (value === 'light' || value === 'dark') scheme = value;
     auto = localStorage.getItem('paw.launch') !== 'off';
+    const saved = localStorage.getItem('paw.accent');
+    if (Object.hasOwn(colors,saved)) color = saved;
   } catch { /* Private browsing may block preferences. */ }
   function apply() {
     root.dataset.scheme = scheme;
+    root.dataset.accent = color;
     root.dataset.theme = scheme === 'system' ? (dark.matches ? 'dark' : 'light') : scheme;
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.content = root.dataset.theme==='dark' ? '#121218' : '#f7f7fa';
@@ -47,6 +51,7 @@
         <label><input type="radio" name="scheme" value="light"><span><i></i>浅色</span></label>
         <label><input type="radio" name="scheme" value="dark"><span><i></i>深色</span></label>
       </fieldset>
+      <fieldset class="colors"><legend>主题色</legend></fieldset>
       <label class="auto-play">打开时播放启动动画<input type="checkbox" role="switch"></label>
       <p class="motion-note" hidden>系统已开启减少动态效果，启动动画已暂停。</p>
       <p role="status" class="pref-warning" hidden>浏览器限制了存储，偏好只在当前页面生效。</p>
@@ -54,7 +59,19 @@
     document.body.append(settings);
     const box = settings.querySelector('[role=switch]');
     const replay = settings.querySelector('[data-replay]');
-    const radios = settings.querySelectorAll('input[type=radio]');
+    const radios = settings.querySelectorAll('[name=scheme]');
+    for (const [value,name] of Object.entries(colors)) {
+      const label = document.createElement('label');
+      label.dataset.accent = value;
+      const input = Object.assign(document.createElement('input'),{type:'radio',name:'accent',value,checked:value === color});
+      input.onchange = () => {
+        color = value;
+        apply();
+        save('paw.accent',color === 'default' ? null : color);
+      };
+      label.append(input, name);
+      settings.querySelector('.colors').append(label);
+    }
     const open = () => { if (!settings.open) settings.showModal(); };
     const updateMotion = () => {
       const unavailable = typeof Path2D !== 'function' || !root.hasAttribute('data-fold');

@@ -249,9 +249,6 @@ body:has(#chat:not([hidden])) .bar {display:none}
 #account-tools .identity {justify-content:space-between;padding:0 7px}
 #account-tools .user-info {margin:0;padding:0;border:0}
 #account-tools #account-name {max-width:9em}
-.chat-meters {margin:6px 12px 14px;color:var(--muted);font-size:12px}
-.chat-meters strong {color:var(--text);font-variant-numeric:tabular-nums}
-.chat-meters progress {height:5px;background:var(--hover);margin-top:6px}
 #chat-info {display:inline-flex;align-items:center;gap:5px}
 #chat-info .line-icon {width:15px;height:15px}
 #chat-info:hover {color:var(--text)}

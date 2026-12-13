@@ -26,6 +26,9 @@ for await (const line of createInterface({input: process.stdin})) {
     if (mode === 'profile-only') send({id,error:{code:-32601,message:'unknown method'}});
     else if (mode === 'auth-error') send({id,error:{code:-32603,message:'private data'}});
     else ok({authMethod:mode === 'signed-out' ? null : 'chatgpt',authToken:null});
+  } else if (method === 'account/rateLimits/read') {
+    assert.deepEqual(p,{excludeResetCreditDetails:true});
+    if (mode !== 'slow-limits') ok({rateLimits:{limitId:'codex',secondary:{usedPercent:9,windowDurationMins:10080}}});
   } else if (method === 'account/read') {
     assert.notEqual(mode,'status-only');
     assert.equal(p.refreshToken, false);
@@ -54,6 +57,12 @@ for await (const line of createInterface({input: process.stdin})) {
     const turnId = 'turn-' + ++n;
     const threadId = p.threadId;
     current = {turnId, threadId};
+    if (mode === 'image') {
+      send({method:'account/rateLimits/updated',params:{rateLimits:{secondary:{usedPercent:11,windowDurationMins:10080}}}});
+      const item = {id:'image-1',type:'imageGeneration',status:'completed',result:'image'};
+      send({method:'item/completed',params:{...current,turnId:'another',item:{...item,id:'wrong'}}});
+      send({method:'item/completed',params:{...current,item}});
+    }
     const usage = {method: 'thread/tokenUsage/updated', params: {...current, tokenUsage: {total: {totalTokens: n * 100}}}};
     send(usage);
     send({...usage, params: {...usage.params, turnId: 'other', tokenUsage:{total:{totalTokens: 1234567}}}});

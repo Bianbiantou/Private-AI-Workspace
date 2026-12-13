@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID, randomBytes} from 'node:crypto';
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync,readFileSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
@@ -9,6 +10,8 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {URI} from 'otpauth';
 import {createPrivateServer, loadMemberProxy} from '../private-server.mjs';
 import {memberPrompt, safeCause} from '../member-chat.mjs';
+import {generatedImage} from '../chat-images.mjs';
+import {codexWindows, migrateChat, todayStart, weeklyChange} from '../chat-usage.mjs';
 
 test('旧版账号服务仅读取已配置的本机 Codex 代理，保留显式设置和手动启动环境', t => {
   const home = mkdtempSync(join(tmpdir(),'paw-member-env-'));
@@ -152,17 +155,19 @@ test('未登录不能读取对话，成员只能看到自己的文字并且不�
   assert.equal(thread.chat, undefined);
 });
 
-test('可写对话会保留命令执行的回复并沿用上下文，额度用完后拒绝', async t => {
+test('旧额度不再生效，保留可写上下文、文件额度和单条消息限制', async t => {
   const bridge = codexDouble();
   const {app, base} = await setup(t, bridge.connect);
   const owner = client(base), member = client(base);
   await owner.enroll('admin', app.accounts.setup().code);
   const user = await member.enroll('member', (await (await owner.post('admin/invite')).json()).code);
-  assert.equal((await owner.post('admin/limits', {userId:user.id, daily:17, queue:3, chat:5})).status, 200);
-  assert.equal((await owner.post('admin/limits', {userId:user.id, chat:2})).status, 200);
+  app.chat.db.exec('CREATE TABLE chat_limits (user_id TEXT PRIMARY KEY, daily_limit INTEGER NOT NULL)');
+  app.chat.db.prepare('INSERT INTO chat_limits VALUES (?,2)').run(user.id);
+  assert.equal((await owner.post('admin/limits', {userId:user.id, daily:17, queue:3})).status, 200);
+  assert.equal((await owner.post('admin/limits', {userId:user.id, chat:2})).status, 400);
   const board = await (await owner.get('admin/dashboard')).json();
   const updated = board.users.find(item => item.id === user.id);
-  assert.equal(updated.chat.daily,2);
+  assert.equal(updated.chat.daily,undefined);
   assert.equal(updated.quota.daily,17);
   assert.equal(updated.quota.queue,3);
   const created = await (await member.post('chats', {})).json();
@@ -178,7 +183,17 @@ test('可写对话会保留命令执行的回复并沿用上下文，额度用�
   const threads = bridge.calls.filter(item => item.kind === 'thread');
   assert.equal(threads.at(-1).threadId, remoteId);
   assert.equal(threads.at(-1).writable, true);
-  assert.equal((await member.post('chats/send', {id:randomUUID(), conversationId:created.id, text:'第三句', model:'gpt-test', effort:'medium'})).status, 429);
+  const send = text => member.post('chats/send', {id:randomUUID(), conversationId:created.id, text, model:'gpt-test', effort:'medium'});
+  assert.equal((await send('字'.repeat(12000))).status,201);
+  await app.chat.idle();
+  assert.equal((await send('字'.repeat(12001))).status,400);
+  assert.equal((await send('字'.repeat(25000))).status,413);
+  assert.equal((await send('   ')).status,400);
+  for (let i=4; i<=41; i++) {
+    assert.equal((await send('第' + i + '条')).status,201);
+    await app.chat.idle();
+  }
+  assert.equal(app.chat.quota(user).today,41);
   assert.match(safeCause(new Error('thread/start 被拒绝 (-32602)')), /无法打开对话/);
   assert.equal(safeCause(new Error('原始密钥 /home/user/.codex')), '对话没有完成，请稍后再试。');
 });
@@ -307,4 +322,154 @@ test('队列满时拒绝新消息，停用账号会停止正在进行的对话',
   assert.equal(app.chat.db.prepare('SELECT status FROM messages WHERE id=?').get(running.id).status, 'interrupted');
   assert.equal(app.chat.db.prepare('SELECT status FROM messages WHERE id=?').get(queued.id).status, 'cancelled');
   assert.equal((await member.get('chats')).status, 401);
+});
+
+const sample = (usedPercent,resetsAt,windowDurationMins = 10080) => ({usedPercent,windowDurationMins,resetsAt});
+test('只识别 Codex 的周窗口，重置、倒退和缺失不产生用量，旧数据库升级可重复执行', () => {
+  const now = Date.now(), reset = Math.floor(now/1000) + 3600;
+  const raw = {email:'private',rateLimits:{limitId:'other',secondary:sample(100,reset)}};
+  assert.equal(codexWindows(raw,now),null);
+  raw.rateLimitsByLimitId = {codex:{primary:sample(11,reset),secondary:sample(42,reset,300),credits:'private'}};
+  const limits = codexWindows(raw,now);
+  assert.deepEqual(limits,{week:{used:11,reset:reset*1000},fiveHours:{used:42,reset:reset*1000}});
+  assert.equal(codexWindows(raw,reset*1000),null);
+  assert.equal(weeklyChange(limits.week,{used:20,reset:reset*1000+60000}),null);
+  assert.equal(weeklyChange(limits.week,{used:12,reset:reset*1000+1000}),1);
+  assert.equal(weeklyChange(limits.week,{used:1,reset:reset*1000}),null);
+  assert.equal(weeklyChange(undefined,limits.week),null);
+  assert.equal(weeklyChange(limits.week,limits.week),0);
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec('CREATE TABLE conversations(id TEXT PRIMARY KEY)');
+    db.exec("CREATE TABLE messages(id TEXT PRIMARY KEY, user_id TEXT, created INTEGER,status TEXT); INSERT INTO messages VALUES('1','x',1,'completed')");
+    migrateChat(db);
+    migrateChat(db);
+    const row = db.prepare('SELECT * FROM messages').get();
+    assert.equal(row.id,'1');
+    assert.equal(row.tokens,null);
+    assert.equal(row.week_delta,null);
+    assert.equal(row.image_ratio,null);
+  } finally { db.close(); }
+});
+
+test('按发送日统计本人近 7/30 天的模型、消息、Token 增量与周额度，切换线程不重复扣除', async t => {
+  const bridge = codexDouble(), codex = await bridge.connect();
+  const {app,base} = await setup(t,bridge.connect);
+  const a = client(base), b = client(base);
+  assert.equal((await a.get('usage')).status,401);
+  await a.enroll('owner',app.accounts.setup().code);
+  await b.enroll('member',(await (await a.post('admin/invite')).json()).code);
+  const now = Date.now(), start = todayStart(now), reset = Math.floor(now/1000)+3600;
+  const day = 86400000;
+  const percentages = [1,2,3,4,6,6,7,8];
+  const tokens = [100,155,200,231,12];
+  codex.rateLimits = async () => ({rateLimits:{primary:sample(20,reset,300),secondary:sample(percentages.shift(),reset),
+    credits:{email:'secret'}}});
+  codex.models = async () => ['a','b'].map(id => ({id,name:id,efforts:['medium']}));
+  codex.run = async params => {
+    const total = tokens.shift();
+    params.onStart(randomUUID());
+    params.onUsage(total);
+    params.onUsage(total-1);
+    params.onUsage(total);
+    return {status:'completed',reply:'不应出现在报告中'};
+  };
+  const conversationId = (await (await a.post('chats')).json()).id;
+  const send = async (time,model) => {
+    app.chat.now = () => time;
+    const res = await a.post('chats/send',{id:randomUUID(),conversationId,text:'本人标题',model,effort:'medium'});
+    assert.equal(res.status,201);
+    await app.chat.idle();
+  };
+  await send(start-29*day-1,'a');
+  await send(start-29*day,'a');
+  await send(start-6*day-1,'a');
+  await send(start-6*day,'b');
+  codex.read = async () => ({status:{type:'active'}});
+  await send(now,'b');
+  const history = await (await a.get('chats/'+conversationId)).json();
+  assert.deepEqual(history.messages.map(row => row.tokens),[100,55,45,31,12]);
+  assert.equal(history.conversation.tokens,243);
+  assert.equal(history.conversation.weekDelta,5);
+  assert.equal((await a.get('usage?days=90')).status,400);
+  const week = await (await a.get('usage?days=7')).json();
+  assert.equal(week.total.messages,2);
+  assert.equal(week.conversations[0].weekDelta,1);
+  assert.equal(week.models[0].tokens,43);
+  assert.deepEqual(week.activity.map(row => row.slot),[0,6]);
+  assert.equal(week.limits.week.used,8);
+  const month = await (await a.get('usage?days=30')).json();
+  assert.equal(month.total.messages,4);
+  assert.equal(month.total.tokens,143);
+  assert.equal(month.total.weekDelta,4);
+  assert.deepEqual(month.models.map(row => row.model),['a','b']);
+  assert.doesNotMatch(JSON.stringify(month),/secret|不应出现/);
+  const other = await (await b.get('usage?days=30')).json();
+  assert.equal(other.total.messages,0);
+  assert.equal(other.total.tokens,null);
+  assert.doesNotMatch(JSON.stringify(other),/本人标题/);
+  app.chat.now = () => reset*1000;
+  const next = await (await a.get('chats/'+conversationId)).json();
+  assert.equal(next.conversation.weekDelta,null);
+  assert.equal(next.messages.at(-1).weekDelta,1);
+  codex.read = async () => ({status:{type:'idle'}});
+  tokens.push(undefined,50,65);
+  for (let i=0;i<3;i++) await send(reset*1000+i,'b');
+  const gap = await (await a.get('chats/'+conversationId)).json();
+  assert.deepEqual(gap.messages.slice(-3).map(m => m.tokens),[null,null,15]);
+});
+
+test('生图只接受本线程的可信图像事件，历史、预览和下载按成员隔离，额度查询失败不影响生成',async t => {
+  const bridge = codexDouble(), codex = await bridge.connect();
+  const {app,base} = await setup(t,bridge.connect);
+  const a = client(base), b = client(base);
+  await a.enroll('owner',app.accounts.setup().code);
+  await b.enroll('member',(await (await a.post('admin/invite')).json()).code);
+  const conversationId = (await (await b.post('chats')).json()).id;
+  const input = {id:randomUUID(),conversationId,text:'云海',model:'gpt-test',effort:'medium',imageRatio:'3:2'};
+  assert.equal((await b.post('chats/send',{...input,imageRatio:'no'})).status,400);
+  assert.equal((await b.post('chats/send',{...input,text:'x'.repeat(12001)})).status,400);
+  const png = readFileSync(new URL('../public/icon-192.png',import.meta.url));
+  const item = {type:'imageGeneration',status:'completed',result:png.toString('base64')};
+  const home = mkdtempSync(join(tmpdir(),'paw-images-'));
+  t.after(() => rmSync(home,{recursive:true,force:true}));
+  const folder = join(home,'generated_images','thread');
+  mkdirSync(folder,{recursive:true});
+  const saved = {type:'imageGeneration',status:'completed',savedPath:join(folder,'a.png')};
+  writeFileSync(saved.savedPath,png);
+  assert.deepEqual(generatedImage(saved,'thread',home).content,png);
+  assert.equal(generatedImage(saved,'other',home),undefined);
+  assert.equal(generatedImage({...item,result:Buffer.from('<svg/>').toString('base64')},'thread'),undefined);
+  codex.rateLimits = async () => { throw Error('private'); };
+  let prompt;
+  codex.run = async params => {
+    prompt = params.text;
+    params.onItem({...item,status:'inProgress'});
+    params.onItem(item);
+    params.onItem(item);
+    return {status:'completed',reply:''};
+  };
+  const result = await (await b.post('chats/send',input)).json();
+  await app.chat.idle();
+  assert.match(prompt,/image_generation.*3:2.*\n\n云海/);
+  assert.equal((await b.post('chats/send',{...input,imageRatio:'1:1'})).status,409);
+  const path = 'images/'+result.id;
+  assert.equal((await a.get(path)).status,404);
+  assert.equal((await client(base).get(path)).status,401);
+  assert.deepEqual(await (await a.get('images')).json(),[]);
+  assert.equal((await (await b.get('images')).json())[0].caption,'云海');
+  const image = await b.get(path);
+  assert.equal(image.headers.get('content-type'),'image/png');
+  assert.equal(image.headers.get('cache-control'),'no-store');
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()),png);
+  assert.match((await b.get(path+'?download')).headers.get('content-disposition'),/^attachment/);
+  const messages = async () => (await (await b.get('chats/'+conversationId)).json()).messages;
+  assert.equal((await messages())[0].hasImage,true);
+  assert.equal((await messages())[0].weekDelta,null);
+  assert.equal((await (await b.get('usage')).json()).total.images,1);
+  codex.run = async () => ({status:'completed',reply:'一段文字'});
+  await b.post('chats/send',{...input,id:randomUUID()});
+  await app.chat.idle();
+  assert.equal((await messages())[1].status,'failed');
+  assert.match((await messages())[1].error,/未收到/);
 });
