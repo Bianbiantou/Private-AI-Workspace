@@ -3,6 +3,8 @@ import {showRecovery} from './recovery.js';
 import {drawQR} from './qr.js';
 import {setupInsights, imageButton, deltaLabel} from './insights.js';
 import {setupReader} from './reader.js';
+import {setupAttachments, inputFiles} from './attachments.js';
+import {discardUpload, sendWithFiles} from './upload.js';
 const $ = id => document.getElementById(id);
 const states = {queued:'排队中',running:'处理中',completed:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
 const active = job => ['running','queued'].includes(job.status);
@@ -42,19 +44,25 @@ function leave() {
   state.expired = true;
   clearTimeout(refreshTimeout);
   state.events?.close();
+  discardDrafts();
   clearRecovery?.();
   document.body.replaceChildren();
   location.replace('/?enter');
 }
-async function api(path, data) {
-  const headers = {};
+async function api(path, data, extraHeaders = {}, signal) {
+  const headers = {...extraHeaders};
   if (state.me) headers['X-PAW-Session'] = state.me.sessionId;
-  const init = {headers};
+  const init = {headers,signal};
   if (data !== undefined) {
     init.method = 'POST';
     headers['X-PAW-CSRF'] = state.me.csrf;
-    headers['Content-Type'] = 'application/json';
-    init.body = JSON.stringify(data);
+    if (data instanceof window.Blob || data instanceof Blob) {
+      headers['Content-Type'] = 'application/octet-stream';
+      init.body = data;
+    } else {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(data);
+    }
   }
   const res = await fetch('/api/' + path,init);
   if (res.status === 401) {
@@ -65,7 +73,7 @@ async function api(path, data) {
     throw new TypeError('无法连接工作台，请检查网络和私网连接。');
   }
   const response = await res.json();
-  if (!res.ok) throw new Error(response.error || '请求失败。');
+  if (!res.ok) throw Object.assign(new Error(response.error || '请求失败。'),{status:res.status});
   return response;
 }
 async function perform(button, run) {
@@ -279,6 +287,17 @@ const picker = setupModelPicker($('chat-model'), $('chat-effort'), $('chat-persi
 });
 // Member drafts stay in this page, separate from personal localStorage drafts.
 const chatDrafts = new Map();
+const attachments = setupAttachments(removed => {
+  if (removed) discardUpload(api,removed);
+  state.chatRequest = null;
+  updateChatInput();
+});
+$('chat-upload-cancel').onclick = () => state.upload?.abort();
+function discardDrafts() {
+  state.upload?.abort();
+  chatDrafts.clear();
+  attachments.restore();
+}
 const chatUI = setupChat({newChat:() => chooseChat(null), onSearch:listConversations});
 const workspaceNav = document.querySelector('.bar-inner nav');
 const identity = document.querySelector('.identity');
@@ -333,12 +352,13 @@ function listConversations() {
 function updateChatInput() {
   const input = $('chat-input');
   const busy = state.chatSending;
-  const filled = !!input.value.trim();
+  const filled = !!input.value.trim() || !!attachments.files.length;
   const remaining = input.maxLength - input.value.length;
   $('length-hint').hidden = remaining > 500;
   $('length-hint').textContent = remaining > 0 ? '还可输入 ' + remaining + ' 字' : '已达 12,000 字上限，请分条发送';
   $('chat-form').classList.toggle('has-content',filled);
   $('chat-form').setAttribute('aria-busy',String(busy));
+  attachments.busy = busy;
   $('chat-send').disabled = busy || !filled || remaining < 0 || !state.chatCatalog?.connection?.ok || !$('chat-model').value;
   $('image-toggle').disabled = $('image-ratio').disabled = $('leave-image').disabled = busy;
   $('chat-send').title = state.creating ? '生成图片' : '发送';
@@ -354,12 +374,14 @@ function chooseChat(item) {
   const next = item?.id ?? null;
   if (!item) $('chat-search').value = '';
   if (state.chatId !== next) {
-    if (input.value) chatDrafts.set(state.chatId,{
-      text:input.value, request:state.chatRequest, imageRatio:state.creating ? $('image-ratio').value : null,
+    if (input.value || attachments.files.length) chatDrafts.set(state.chatId,{
+      text:input.value, files:attachments.files, request:state.chatRequest, imageRatio:state.creating ? $('image-ratio').value : null,
       ...picker.draft
     });
     else chatDrafts.delete(state.chatId);
     const draft = chatDrafts.get(next);
+    chatDrafts.delete(next);
+    attachments.restore(draft?.files);
     input.value = draft?.text ?? '';
     imageMode(!!draft?.imageRatio,draft?.imageRatio || 'auto');
     state.chatRequest = picker.restore(draft) ? draft.request : null;
@@ -388,6 +410,7 @@ $('chat-info').onclick = () => {
   dialog('关于成员对话').append(
     el('p','你和其他成员共用管理员的 Codex 登录和模型额度。每个对话有独立目录，Codex 可在其中读写文件和执行命令。'),
     el('p','每条消息最多 12,000 字，每人最多 2 条待处理消息。图片使用 Codex 内置生图工具，画面比例为生成偏好。'),
+    el('p','点「＋」选择图片和文件，也可以拖入文件或粘贴截图。每条消息可附 12 个文件，合计最多 600 MiB。发送时才会上传。'),
     el('p','用量分析按 UTC+8 统计。共享周额度按每轮前后的变化估算，存在取整和其他设备同时使用的误差。','subtle')
   );
 };
@@ -430,23 +453,27 @@ async function paintChat(overview, detail) {
   if (key === state.chatKey) return;
   state.chatKey = key;
   const switched = log.dataset.conversation !== state.chatId;
-  // Leave completed turns mounted during streaming. In particular, an
-  // authenticated no-store image should not be fetched on every delta.
+  // Submitted text and attachments are immutable. Keep their DOM nodes mounted
+  // when replies stream so authenticated no-store images only load once.
   let keep = 0;
   const previous = state.painted || [];
   if (!switched && state.truncated === detail?.truncated) {
-    while (keep < messages.length) {
-      const old = previous[keep], next = messages[keep];
-      if (!old?.id || old.id !== next.id || active(old) || old.weekDelta !== next.weekDelta ||
-          JSON.stringify(old.assets) !== JSON.stringify(next.assets)) break;
-      keep++;
-    }
+    while (previous[keep]?.id && previous[keep].id === messages[keep]?.id) keep++;
   }
+  const updates = [];
   const fragment = document.createDocumentFragment();
   if (!keep && detail?.truncated) fragment.append(el('p','只显示最近 200 条消息。','subtle'));
-  for (const message of messages.slice(keep)) {
-    const mine = el('article','','message user');
-    mine.append(el('pre', message.text), el('div', date(message.created) + ' · ' + message.model + ' · ' + effortLabel(message.effort), 'meta'));
+  for (const [index,message] of messages.entries()) {
+    if (index < keep) {
+      const old = previous[index];
+      if (!active(old) && old.weekDelta === message.weekDelta && JSON.stringify(old.assets) === JSON.stringify(message.assets)) continue;
+    } else {
+      const mine = el('article','','message user');
+      if (message.attachments?.length) mine.append(inputFiles(message.attachments));
+      if (message.text) mine.append(el('pre',message.text));
+      mine.append(el('div', date(message.created) + ' · ' + message.model + ' · ' + effortLabel(message.effort), 'meta'));
+      fragment.append(mine);
+    }
     const reply = el('article','','message assistant');
     reply.dataset.status = message.status;
     reply.append(el('div','Codex · ' + (message.imageRatio && message.status === 'running' ? '正在生成图片…' : states[message.status]),'role'));
@@ -461,7 +488,8 @@ async function paintChat(overview, detail) {
     if (message.weekDelta != null) usage.push('周额度 ' + deltaLabel(message.weekDelta));
     if (usage.length) reply.append(el('div',usage.join(' · '),'meta'));
     if (message.reply) reply.append(copyReply(message.reply,toast));
-    fragment.append(mine, reply);
+    if (index < keep) updates.push([index,reply]);
+    else fragment.append(reply);
   }
   if (state.expired || state.chatKey !== key) return;
   const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
@@ -469,6 +497,7 @@ async function paintChat(overview, detail) {
   else delete log.dataset.conversation;
   const keptNodes = keep * 2 + (keep && detail?.truncated ? 1 : 0);
   while (log.childElementCount > keptNodes) log.lastElementChild.remove();
+  for (const [index,reply] of updates) log.children[index * 2 + (detail.truncated ? 2 : 1)].replaceWith(reply);
   log.append(fragment);
   state.painted = messages;
   state.truncated = detail?.truncated;
@@ -567,9 +596,11 @@ $('chat-input').onkeydown = event => {
 $('chat-form').onsubmit = async event => {
   event.preventDefault();
   const text = $('chat-input').value;
-  if (!text.trim() || state.chatSending || $('chat-send').disabled) return;
+  const files = attachments.files;
+  if ((!text.trim() && !files.length) || state.chatSending || $('chat-send').disabled) return;
   $('chat-error').textContent = '';
   state.chatSending = true;
+  if (files.length) state.upload = new AbortController();
   updateChatInput();
   try {
     if (!state.chatId) {
@@ -579,19 +610,24 @@ $('chat-form').onsubmit = async event => {
     }
     // An interrupted HTTP response can leave a successfully queued message.
     state.chatRequest ??= crypto.randomUUID();
-    await api('chats/send',{id:state.chatRequest, conversationId:state.chatId, text,
+    const message = {id:state.chatRequest, conversationId:state.chatId, text,
       ...(state.creating && {imageRatio:$('image-ratio').value}),
-      ...picker.selection});
+      ...picker.selection};
+    if (files.length) await sendWithFiles(api,message,files,attachments.progress,state.upload.signal);
+    else await api('chats/send',message);
     if (state.expired) return;
     $('chat-input').value = '';
+    attachments.restore();
     chatDrafts.delete(state.chatId);
     state.chatRequest = null;
     state.chatKey = '';
     await refresh();
     if (state.view === 'chat' && !state.expired) $('chat-log').scrollTop = $('chat-log').scrollHeight;
   } catch (error) {
-    if (!state.expired) $('chat-error').textContent = error.message;
+    if (!state.expired) $('chat-error').textContent = error.name === 'AbortError'
+      ? '上传已中断，草稿已保留。可再次点击发送。' : error.message;
   } finally {
+    state.upload = null;
     state.chatSending = false;
     if (!state.expired) updateChatInput();
   }
@@ -611,6 +647,7 @@ window.addEventListener('pagehide', () => {
   state.expired = true;
   clearTimeout(refreshTimeout);
   state.events?.close();
+  discardDrafts();
   document.body.replaceChildren();
 });
 window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });

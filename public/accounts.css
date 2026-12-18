@@ -260,12 +260,110 @@ body:has(#chat:not([hidden])) .bar {display:none}
 #chat-info {display:inline-flex;align-items:center;gap:5px}
 #chat-info .line-icon {width:15px;height:15px}
 #chat-info:hover {color:var(--text)}
-#chat-stop {margin-left:auto;display:flex;align-items:center;gap:6px;font-size:13px;padding:9px 12px;border-radius:24px;background:var(--tint)}
+#chat-stop {margin-left:auto;flex:none;display:flex;align-items:center;gap:6px;font-size:13px;padding:9px 12px;border-radius:24px;background:var(--tint)}
 #chat-stop:before {content:"";width:10px;height:10px;border-radius:2px;background:currentColor}
 #chat-stop:not([hidden])+.send {margin-left:0}
 #chat-error:not(:empty),#chat-warning:not(:empty) {max-height:18dvh;overflow:auto}
 #chat-warning:not(:empty) {margin:0 var(--gutter);flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding-block:6px}
 #chat-reconnect {flex:none;min-height:40px;color:inherit;font-weight:600}
+
+/* Chat uploads share the composer in both text and image mode. */
+.chat-attach {position:relative;flex:none}
+#chat-add-file {
+  display:grid;place-items:center;width:39px;height:39px;border-radius:50%;
+  border:1px solid var(--rule);color:var(--body);
+}
+#chat-add-file svg {width:22px;height:22px}
+#chat-add-file:hover {background:var(--tint)}
+#chat-add-file[aria-expanded=true] {color:var(--accent-ink);background:var(--wash);border-color:transparent}
+#chat-add-file[aria-expanded=true] svg {transform:rotate(45deg)}
+#chat-attach-menu {
+  position:absolute;bottom:calc(100% + 8px);left:-5px;z-index:3;
+  padding:6px;border:1px solid var(--border);border-radius:17px;
+  width:212px;background:var(--raised);box-shadow:var(--depth);
+}
+#chat-attach-menu button {
+  width:100%;display:flex;align-items:center;gap:11px;border-radius:11px;
+  padding:0 13px;min-height:43px;font-size:14px;
+}
+#chat-attach-menu button:hover {background:var(--tint)}
+#chat-attach-menu small {display:block;border-top:1px solid var(--border);margin:4px 10px;padding-top:8px;color:var(--muted)}
+#chat-drop {
+  position:absolute;inset:14px;z-index:5;pointer-events:none;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
+  border:2px dashed var(--stroke);border-radius:24px;font-size:14px;color:var(--muted);
+  background:color-mix(in srgb,var(--wash) 94%,transparent);backdrop-filter:blur(4px);
+}
+#chat-drop strong {font-size:20px;color:var(--text)}
+#chat-drop svg {width:42px;height:42px;margin-bottom:9px;color:var(--accent-ink)}
+#chat-attachments,.input-history {display:flex;gap:8px;margin-bottom:10px}
+#chat-attachments {
+  overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;
+  margin-top:-4px;padding:3px;scroll-padding-inline:4px;
+}
+.input-history {flex-wrap:wrap;justify-content:flex-end;margin:3px 0 6px}
+.input-file {
+  flex:none;display:flex;align-items:center;gap:9px;max-width:100%;width:212px;
+  padding:7px;border-radius:14px;border:1px solid var(--border);background:var(--field);
+}
+.input-history .input-file {width:240px;background:var(--raised)}
+.input-description {min-width:0;flex:1;line-height:1.55;color:var(--text);text-decoration:none}
+.input-name,.input-size {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.input-name {font-size:13px;font-weight:550}
+.input-size {font-size:12px;color:var(--muted)}
+.input-file a:hover .input-name {color:var(--accent-ink);text-decoration:underline}
+.input-file a .input-size {color:var(--accent-ink)}
+.input-badge,.input-preview {
+  flex:none;display:grid;place-items:center;width:42px;height:42px;border-radius:9px;
+  background:var(--wash);color:var(--accent-ink);font-size:10px;font-weight:650;
+}
+.input-preview {cursor:zoom-in;overflow:hidden}
+.input-preview img {width:42px;height:42px;object-fit:cover}
+.input-remove {flex:none;width:32px;height:32px;border-radius:50%;font-size:20px;color:var(--muted)}
+.input-remove:hover {color:var(--text);background:var(--hover)}
+#chat-upload-status {
+  display:grid;grid-template-columns:1fr auto;align-items:center;gap:0 4px;
+  margin:-7px 6px 12px;color:var(--muted);
+}
+#chat-upload-progress {grid-column:1/-1;margin-top:2px}
+#chat-upload-cancel {font-size:12px}
+@media(max-width:580px),(min-width:761px) and (max-width:820px) {
+  #chat-form .effort-picker span {display:none}
+  #chat-form .effort-picker select {padding-left:34px}
+  #chat-form .compose-toolbar {gap:4px}
+}
+@media(max-width:510px) {
+  #chat-attachments .input-file:not(:only-child) {width:min(194px,72%)}
+  #chat-attachments .input-file:not(:only-child):has(.input-preview) {
+    position:relative;width:58px;height:58px;padding:0;
+  }
+  #chat-attachments .input-file:not(:only-child) .input-preview {width:100%;height:100%;border-radius:13px}
+  #chat-attachments .input-file:not(:only-child) img {width:56px;height:56px}
+  #chat-attachments .input-file:not(:only-child) .input-preview + span {display:none}
+  #chat-attachments .input-file:not(:only-child) .input-preview ~ button {
+    position:absolute;right:0;top:0;color:var(--text);background:var(--raised);border:1px solid var(--rule);
+    width:25px;height:25px;font-size:18px;line-height:1;
+  }
+}
+@media(max-width:465px) {
+  #chat-form #chat-stop {width:36px;height:36px;justify-content:center;padding:0;font-size:0;background:var(--hover)}
+}
+@media(max-width:430px) {
+  #chat-form .effort-picker:has(~ .persistent-toggle:not([hidden])) svg {display:none}
+  #chat-form .effort-picker:has(~ .persistent-toggle:not([hidden])):after {right:8px}
+  #chat #chat-form .effort-picker:has(~ .persistent-toggle:not([hidden])) select {padding:0 19px 0 4px}
+}
+@media(max-width:415px) {
+  #chat-form:has(#chat-stop:not([hidden])) .persistent-toggle {padding:0 5px;font-size:12px}
+  #chat-form:has(#chat-stop:not([hidden])) .persistent-toggle:before,
+  #chat-form:has(#chat-stop:not([hidden])) .persistent-toggle:after {display:none}
+}
+@media(max-width:360px) {
+  #chat-form .compose-toolbar {gap:2px}
+  #chat-form :is(#chat-add-file,#image-toggle,#chat-send,#chat-stop) {width:35px;height:35px}
+  #chat-form .persistent-toggle {padding:0 4px;font-size:12px}
+  #chat-form .persistent-toggle:before,#chat-form .persistent-toggle:after {display:none}
+}
 .desk:has(#chat:not([hidden])) :is(.connection-warning,#page-error:not(:empty)) {
   position:fixed;inset:62px 12px auto;z-index:4;margin:0 auto;width:fit-content;max-width:calc(100% - 24px);
 }

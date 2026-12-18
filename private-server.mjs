@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {pipeline} from 'node:stream/promises';
 import {existsSync, readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {parseEnv} from 'node:util';
@@ -8,12 +9,14 @@ import {Accounts, check, RequestError, same, sessionLifetime} from './identity.m
 import {Jobs, validId} from './jobs.mjs';
 import {DockerRunner, maxInput} from './sandbox.mjs';
 import {MemberChat} from './member-chat.mjs';
+import {chunkBytes} from './chat-inputs.mjs';
 import {codexEnvironment} from './app-server.mjs';
 import {checkServe, validateOrigin} from './tailnet.mjs';
 import {serverDiagnostics} from './scripts/check-tailnet.mjs';
 
 const root = import.meta.dirname;
 const files = new Map([
+  ['/attachments.js','text/javascript'], ['/upload.js','text/javascript'],
   ['/insights.js','text/javascript'], ['/reader.js','text/javascript'], ['/studio.css','text/css'],
   ['/chat.js','text/javascript'], ['/chat.css','text/css'], ['/companion.svg','image/svg+xml'],
   ['/design.css','text/css'], ['/appearance.js','text/javascript'],
@@ -39,7 +42,7 @@ function headers(res) {
   res.setHeader('Cross-Origin-Resource-Policy','same-origin');
   res.setHeader('Cross-Origin-Opener-Policy','same-origin');
   res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
-  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
 }
 
 function getCookie(req, name) {
@@ -112,6 +115,7 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
   };
   const heartbeat = setInterval(() => {
     accounts.cleanup();
+    chat.expireUploads();
     notify(null, 'heartbeat');
     jobs.wake();
   }, 15000);
@@ -197,6 +201,17 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
             'Content-Disposition':disposition + '; filename="PAW-' + id + '.' + mime.slice(6) + '"'});
           return res.end(content);
         }
+        if (path.startsWith('/api/files/input/')) {
+          const id = path.slice('/api/files/input/'.length);
+          if (!validId(id)) missing();
+          const file = chat.input(session,id);
+          const preview = url.searchParams.has('preview');
+          check(!preview || file.mime.startsWith('image/'),'此文件请下载后打开。',415);
+          const name = encodeURIComponent(file.name).replace(/'/g,'%27');
+          res.writeHead(200,{'Content-Disposition':(preview ? 'inline' : 'attachment') + "; filename*=UTF-8''" + name,
+            'Content-Type':preview ? file.mime : 'application/octet-stream','Content-Length':file.size});
+          return await pipeline(file.content,res);
+        }
         if (path.startsWith('/api/files/chat/')) {
           const id = path.slice('/api/files/chat/'.length);
           if (!validId(id)) missing();
@@ -251,14 +266,21 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
       }
       if (req.method !== 'POST') missing();
       check(same(session.csrf,req.headers['x-paw-csrf']), '请刷新后重试。', 403);
-      if (path === '/api/jobs') {
+      if (path === '/api/jobs' || path === '/api/chats/uploads') {
+        const isChat = path === '/api/chats/uploads';
+        if (isChat) check(same(session.sessionId,req.headers['x-paw-session']),expired,401);
         check(!uploads.has(session.id) && uploads.size < 2, '正在上传其他文件，请稍后重试。', 429);
         check(req.headers['content-type'] === 'application/octet-stream', '文件请求类型无效。', 415);
         let filename;
         try { filename = decodeURIComponent(req.headers['x-file-name'] || ''); } catch {}
         uploads.add(session.id);
         try {
-          const bytes = await read(req,maxInput);
+          const bytes = await read(req,isChat ? chunkBytes : maxInput);
+          if (isChat) {
+            const meta = {id:req.headers['x-upload-id'],conversationId:req.headers['x-conversation-id'],name:filename,
+              size:Number(req.headers['x-upload-size']),offset:Number(req.headers['x-upload-offset'])};
+            return json(res,chat.upload(requireSession(secret),meta,bytes),201);
+          }
           const job = jobs.submit(requireSession(secret), {bytes, name:filename,
             kind:req.headers['x-paw-tool'], clientId:req.headers['x-task-id']});
           return json(res,job,201);
@@ -267,6 +289,11 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
       const body = await payload(req, path === '/api/chats/send' ? 65536 : 8192);
       requireSession(secret);
       if (path === '/api/chats') return json(res, chat.create(requireSession(secret)), 201);
+      if (path === '/api/chats/uploads/discard') {
+        check(validId(body.id),'附件编号无效。');
+        chat.discardUpload(session,body.id);
+        return json(res,{ok:true});
+      }
       if (path === '/api/chats/send') return json(res, await chat.send(requireSession(secret), body), 201);
       if (path === '/api/chats/cancel') {
         check(validId(body.id), '记录编号无效。');

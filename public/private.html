@@ -72,6 +72,11 @@
             <button id="quick-new" class="icon-btn" aria-label="新建对话" title="新建对话"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15.5 5.5 3 3M10 18l-4 1 1-4L18 4a2.2 2.2 0 0 1 3 3Z"/><path d="M13 4H6Q3 4 3 7v11q0 3 3 3h11q3 0 3-3v-6"/></svg></button>
           </div>
         </header>
+        <div id="chat-drop" hidden>
+          <svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 14v5q0 2 2 2h12q2 0 2-2v-5"/></svg>
+          <strong>松开以添加附件</strong>
+          <span>发送消息时一并上传</span>
+        </div>
         <div id="chat-warning" class="error" hidden>
           <span id="chat-problem" role="status"></span>
           <button id="chat-reconnect" type="button" class="link">重新连接</button>
@@ -86,6 +91,12 @@
           <div class="compose-area reveal later">
             <button type="button" class="icon-btn" id="jump-latest" aria-label="回到最新消息" hidden><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11l7 7 7-7M12 4v14"/></svg></button>
             <form id="chat-form" class="composer">
+              <div id="chat-attachments" aria-label="待发送附件" role="group" hidden></div>
+              <div id="chat-upload-status" role="status" hidden>
+                <small></small>
+                <button type="button" id="chat-upload-cancel" class="link">取消上传</button>
+                <progress id="chat-upload-progress" value="0" max="100" aria-label="上传进度"></progress>
+              </div>
               <div class="creation-options" hidden>
                 <button type="button" id="leave-image" aria-label="退出生图模式">创建图片 <span>×</span></button>
                 <select id="image-ratio" aria-label="画面比例">
@@ -97,6 +108,18 @@
               <textarea id="chat-input" maxlength="12000" rows="1" placeholder="有问题，尽管问" aria-label="消息"></textarea>
               <small id="length-hint" hidden></small>
               <div class="compose-toolbar">
+                <div class="chat-attach">
+                  <button type="button" id="chat-add-file" title="添加图片或文件" aria-label="添加图片或文件" aria-expanded="false" aria-controls="chat-attach-menu">
+                    <svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg>
+                  </button>
+                  <div id="chat-attach-menu" role="group" aria-label="添加附件" hidden>
+                    <button type="button" id="chat-pick-images"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9.5" r="1.6"/><path d="m4 18 5-5 3 3 4.5-5 4.5 5"/></svg>上传图片</button>
+                    <button type="button" id="chat-pick-files"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Zm0 0v7h7M8 13h8m-8 4h5"/></svg>上传文件</button>
+                    <small>最多 12 个，合计 600 MiB</small>
+                  </div>
+                  <input type="file" id="chat-files" multiple hidden>
+                  <input type="file" id="chat-images" accept="image/*" multiple hidden>
+                </div>
                 <button type="button" id="image-toggle" aria-label="创建图片" title="创建图片" aria-pressed="false"><svg viewBox="0 0 24 24" class="line-icon" aria-hidden="true"><path d="M13 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h12a3 3 0 0 0 3-3v-6M4 18l5-5 3 3 4-5 5 6M18 2v7m-3.5-3.5h7"/><circle cx="9" cy="9" r="1.3"/></svg></button>
                 <label class="effort-picker">
                   <svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17c0-3-4-4-4-9a7 7 0 0 1 14 0c0 5-4 6-4 9zM10 21h4M12 17v-6l-2-2m2 2 2-2"/></svg>

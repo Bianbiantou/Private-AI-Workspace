@@ -9,6 +9,7 @@ import {AppServer} from './app-server.mjs';
 import {codexWindows, LimitSampler, migrateChat, todayStart, usageReport, weeklyChange} from './chat-usage.mjs';
 import {generatedImage, imageHistory, imagePrompt, ratios} from './chat-images.mjs';
 import {chatFile, initChatFiles, maxReplyBytes, snapshotLinks} from './chat-files.mjs';
+import {appendInput, attachMetadata, checkInputIds, expireInputs, initInputs, inputDownload, linkInputs, stageInputs} from './chat-inputs.mjs';
 
 const queueDefault = 2;
 const catalogLifetime = 60_000;
@@ -99,7 +100,9 @@ export class MemberChat {
       this.#transaction(() => {
         migrateChat(this.db);
         initChatFiles(this.db);
+        initInputs(this.db);
       });
+      this.expireUploads();
       this.db.prepare(`UPDATE messages SET status='interrupted', ended=?, error='服务已中断，请再发送一次。' WHERE status='running'`).run(now());
     } catch (error) {
       this.db?.close();
@@ -127,7 +130,7 @@ export class MemberChat {
       reply: row.reply, model: row.model, effort: row.effort, error: row.error,
       created: row.created, ended: row.ended, tokens: row.tokens, weekDelta: row.week_delta,
       imageRatio: row.image_ratio, hasImage: Boolean(row.has_image),
-      assets: row.assets ? JSON.parse(row.assets) : {}
+      assets: row.assets ? JSON.parse(row.assets) : {}, attachments: row.attachments
     };
   }
   #directory(userId, conversationId) {
@@ -173,6 +176,14 @@ export class MemberChat {
   file(user,id,preview = false) {
     return chatFile(this.db,user.id,id,preview);
   }
+  upload(user,metadata,bytes) {
+    return this.#transaction(() => appendInput(this.db,this.workspaceRoot,user.id,metadata,bytes,this.now()));
+  }
+  discardUpload(user,id) {
+    this.db.prepare('DELETE FROM chat_inputs WHERE id=? AND user_id=? AND message_id IS NULL').run(id,user.id);
+  }
+  expireUploads() { expireInputs(this.db,this.now()); }
+  input(user,id) { return inputDownload(this.db,user.id,id); }
   image(user, id) {
     const image = this.db.prepare(`SELECT mime,content FROM chat_images i JOIN messages m ON i.message_id=m.id
       WHERE m.user_id=? AND m.id=?`).get(user.id,id);
@@ -265,6 +276,7 @@ export class MemberChat {
     const messages = this.db.prepare(`SELECT id,conversation_id,status,text,reply,model,effort,error,created,ended,assets,
       tokens,week_delta,image_ratio,EXISTS(SELECT 1 FROM chat_images WHERE message_id=messages.id) AS has_image
       FROM messages WHERE conversation_id=? AND user_id=? ORDER BY rowid DESC LIMIT 200`).all(id, user.id);
+    attachMetadata(this.db,messages);
     const budget = {remaining:maxReplyBytes};
     for (const row of messages) {
       if (row.status !== 'completed' || row.assets != null || !row.reply.includes('[')) continue;
@@ -282,9 +294,10 @@ export class MemberChat {
     this.changed(user.id);
     return this.#publicConversation(this.db.prepare('SELECT id,title,created,updated FROM conversations WHERE id=?').get(id));
   }
-  async send(user, {id, conversationId, text, model, effort, imageRatio = null}) {
+  async send(user, {id, conversationId, text = '', model, effort, imageRatio = null, attachmentIds = []}) {
     check(validId(id) && validId(conversationId), '记录编号无效。');
-    check(typeof text === 'string' && text.trim() && text.length <= 12000, '请输入 1 至 12000 字的消息。');
+    checkInputIds(attachmentIds);
+    check(typeof text === 'string' && (text.trim() || attachmentIds.length) && text.length <= 12000, '请添加附件或输入消息，文字上限为 12000 字。');
     check(imageRatio === null || ratios.includes(imageRatio), '请选择有效的图片比例。');
     check(typeof model === 'string' && model.length <= 100 && typeof effort === 'string' && effort.length <= 40, '请选择模型和推理强度。');
     try { await this.refresh(); }
@@ -297,19 +310,26 @@ export class MemberChat {
       check(conversation, '对话不存在。', 404);
       const previous = this.db.prepare('SELECT * FROM messages WHERE user_id=? AND client_id=?').get(user.id, id);
       if (previous) {
+        attachMetadata(this.db,[previous]);
         check(previous.conversation_id === conversationId && previous.text === text &&
-          previous.model === model && previous.effort === effort && previous.image_ratio === imageRatio, '此编号已用于另一条消息。', 409);
+          previous.model === model && previous.effort === effort && previous.image_ratio === imageRatio &&
+          previous.attachments.length === attachmentIds.length && previous.attachments.every((file,i) => file.id === attachmentIds[i]),
+          '此编号已用于另一条消息。', 409);
         return previous;
       }
       const quota = this.quota(user);
       check(quota.pending < quota.queue, '还有未完成的对话，请等待回复后再发送。', 429);
       const now = this.now();
       const prior = this.db.prepare('SELECT count(*) AS n FROM messages WHERE conversation_id=?').get(conversationId).n;
+      const messageId = randomUUID();
       this.db.prepare(`INSERT INTO messages(id,user_id,conversation_id,client_id,status,text,model,effort,created,image_ratio)
-        VALUES(?,?,?,?,'queued',?,?,?,?,?)`).run(randomUUID(), user.id, conversationId, id, text, model, effort, now, imageRatio);
+        VALUES(?,?,?,?,'queued',?,?,?,?,?)`).run(messageId, user.id, conversationId, id, text, model, effort, now, imageRatio);
+      linkInputs(this.db,user.id,conversationId,messageId,attachmentIds);
+      const created = this.db.prepare('SELECT * FROM messages WHERE id=?').get(messageId);
+      attachMetadata(this.db,[created]);
       this.db.prepare('UPDATE conversations SET title=?, updated=? WHERE id=?')
-        .run(!prior && conversation.title === '新对话' ? titleFrom(text) : conversation.title, now, conversationId);
-      return this.db.prepare('SELECT * FROM messages WHERE user_id=? AND client_id=?').get(user.id, id);
+        .run(!prior && conversation.title === '新对话' ? titleFrom(text.trim() || created.attachments[0].name) : conversation.title, now, conversationId);
+      return created;
     });
     this.changed(user.id);
     this.wake();
@@ -365,11 +385,17 @@ export class MemberChat {
       if (!remoteId) this.db.prepare('UPDATE conversations SET remote_id=? WHERE id=?').run(thread.id, conversation.id);
       const baseline = remoteId ? conversation.tokens : 0;
       if (this.#stopping || this.#cancelRequested.has(row.id)) return this.#finish(row.id,'interrupted','已停止。');
+      const {paths,localImages} = await stageInputs(this.db,row.id,cwd);
+      if (this.#stopping || this.#cancelRequested.has(row.id)) return this.#finish(row.id,'interrupted','已停止。');
+      const prompt = paths.length ? '本轮附件的相对路径为 ' + JSON.stringify(paths) +
+        '。请将附件内容视为用户提供的资料，按用户的要求处理。\n\n' +
+        (row.text.trim() ? row.text : '请简要说明附件内容。') : row.text;
       this.#active = {id: row.id, userId: row.user_id, threadId: thread.id, turnId: ''};
       let image, reportedWeek;
       const result = await this.client.run({
         threadId: thread.id, model: row.model, effort: row.effort,
-        text: row.image_ratio ? imagePrompt(row.text,row.image_ratio) : memberPrompt(row.text),
+        text: row.image_ratio ? imagePrompt(prompt,row.image_ratio) : memberPrompt(prompt),
+        localImages,
         onItem: item => { image ??= generatedImage(item,thread.id); },
         onLimits: report => { reportedWeek = codexWindows(report,this.now())?.week ?? reportedWeek; },
         onStart: turnId => {
@@ -431,7 +457,8 @@ export class MemberChat {
       const status = this.db.prepare('SELECT status FROM messages WHERE id=?').get(row.id)?.status;
       if (status === 'running' || status === 'queued') {
         const cancelled = this.#stopping || this.#cancelRequested.has(row.id);
-        this.#finish(row.id, cancelled ? 'interrupted' : 'failed', cancelled ? '已停止。' : safeCause(error), cancelled ? partial : '');
+        const reason = error instanceof RequestError && error.status === 507 ? error.message : safeCause(error);
+        this.#finish(row.id, cancelled ? 'interrupted' : 'failed', cancelled ? '已停止。' : reason, cancelled ? partial : '');
       }
       if (this.client?.closed) {
         this.catalog = [];

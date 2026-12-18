@@ -59,6 +59,12 @@ for await (const line of createInterface({input: process.stdin})) {
   } else if (method === 'turn/start') {
     assert.equal(p.input[0].type, 'text');
     assert.equal(p.threadId, 'thread');
+    if (mode === 'input-images') {
+      assert.deepEqual(p.input.slice(1),[
+        {type:'localImage',path:'input-1/照片.jpg'},
+        {type:'localImage',path:'input-1/截图.png'}
+      ]);
+    }
     if (mode === 'astra-legacy') {
       assert.equal(p.model,'gpt-6.3-astra');
       assert.equal(p.effort,['ultra','persistent'][n]);

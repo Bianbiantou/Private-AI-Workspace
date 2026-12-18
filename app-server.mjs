@@ -243,7 +243,7 @@ export class AppServer {
     return this.#rpc('turn/interrupt', {threadId, turnId});
   }
 
-  async run({threadId, text, model, effort, onStart, onDelta, onUsage, onItem, onLimits}) {
+  async run({threadId, text, localImages = [], model, effort, onStart, onDelta, onUsage, onItem, onLimits}) {
     if (this.#active) throw new Error('Codex 正在处理另一项任务。');
     const items = new Map(), early = [];
     const done = Promise.withResolvers();
@@ -279,7 +279,8 @@ export class AppServer {
     this.#active = {threadId, notify, onLimits, reject: done.reject};
     try {
       const {turn} = await this.#rpc('turn/start', {
-        threadId, input: [{type: 'text', text, text_elements: []}], model, effort
+        threadId, input: [{type: 'text', text, text_elements: []},
+          ...localImages.map(path => ({type:'localImage',path}))], model, effort
       });
       if (!turn?.id) throw new Error('Codex 未返回轮次编号。');
       turnId = turn.id;

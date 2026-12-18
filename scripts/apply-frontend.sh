@@ -49,7 +49,7 @@ verify_running() {
       curl --noproxy '*' -fsS --max-time 4 "http://127.0.0.1:$port$path" >/dev/null || return 1
     done
     if [[ $service == paw-private.service ]]; then
-      for path in /api/setup /private.js /accounts.css; do
+      for path in /api/setup /private.js /accounts.css /attachments.js /upload.js; do
         curl --noproxy '*' -fsS --max-time 4 "http://127.0.0.1:$port$path" >/dev/null || return 1
       done
     fi
@@ -75,7 +75,10 @@ for(const [file,sql] of [
   if(!existsSync(file))continue;
   const db=new DatabaseSync(file,{readOnly:true});
   try {
-    if(db.prepare(sql).get()) {
+    const uploading=file.endsWith('/chats.sqlite') &&
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='chat_inputs'").get() &&
+      db.prepare('SELECT 1 FROM chat_inputs WHERE message_id IS NULL AND touched > ? LIMIT 1').get(Date.now()-90000);
+    if(uploading || db.prepare(sql).get()) {
       console.error('工作台仍有任务，请等任务完成后再运行升级。');
       process.exitCode=1;
     }
@@ -103,7 +106,7 @@ check_idle
     node --no-warnings --test tests/appearance.test.mjs tests/chat-ui.test.mjs tests/account-home.test.mjs \
       tests/access-ui.test.mjs tests/private-ui.test.mjs tests/pwa.test.mjs \
       tests/availability.test.mjs tests/tailnet.test.mjs tests/startup.test.mjs \
-      tests/app-server.test.mjs tests/member-chat.test.mjs tests/member-chat-ui.test.mjs
+      tests/app-server.test.mjs tests/member-chat.test.mjs tests/member-chat-ui.test.mjs tests/private-web.test.mjs
   )
 )
 [[ $(git rev-parse HEAD) == "$previous" && -z $(git status --porcelain) ]] || {

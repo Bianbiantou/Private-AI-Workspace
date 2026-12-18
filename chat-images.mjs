@@ -37,13 +37,20 @@ export function generatedImage(item, threadId, home = process.env.CODEX_HOME || 
   } else {
     try { content = savedImage(item.savedPath,threadId,home); } catch { return; }
   }
-  if (!content || content.length < 24 || content.length > maxBytes) return;
+  if (!content || content.length > maxBytes) return;
+  const mime = imageType(content);
+  if (mime) return {mime,content};
+}
+
+// File extensions and browser-supplied content types are not reliable.
+export function imageType(content) {
+  if (content.length < 24) return;
   const header = content.subarray(0,12).toString('hex');
   if (header.startsWith('89504e470d0a1a0a0000000d') && content.toString('latin1',12,16) === 'IHDR') {
-    return {mime:'image/png',content};
+    return 'image/png';
   }
-  if (header.startsWith('ffd8ff')) return {mime:'image/jpeg',content};
-  if (header.startsWith('52494646') && header.endsWith('57454250')) return {mime:'image/webp',content};
+  if (header.startsWith('ffd8ff')) return 'image/jpeg';
+  if (header.startsWith('52494646') && header.endsWith('57454250')) return 'image/webp';
 }
 
 export function imageHistory(db,userId) {

@@ -155,6 +155,37 @@ test('未登录不能读取对话，成员只能看到自己的文字并且不�
   assert.equal(thread.chat, undefined);
 });
 
+test('上传原件独立保存，同名附件在对话内分别落盘，仅真实图片作为视觉输入', async t => {
+  const bridge = codexDouble(), codex = await bridge.connect();
+  const {app,base} = await setup(t,bridge.connect);
+  const member = client(base);
+  const me = await member.enroll('owner',app.accounts.setup().code);
+  const conversationId = app.chat.create(me).id;
+  const png = readFileSync(new URL('../public/icon-192.png',import.meta.url));
+  const upload = (name,bytes) => app.chat.upload(me,{id:randomUUID(),name,conversationId,offset:0,size:bytes.length},bytes).id;
+  const original = Buffer.from('这是一份文档');
+  const attachmentIds = [upload('截图.png',original),upload('截图.png',png)];
+  let input;
+  codex.run = async params => {
+    input = params;
+    return {status:'completed',reply:'已收到。'};
+  };
+  await app.chat.send(me,{id:randomUUID(),conversationId,text:'',model:'gpt-test',effort:'medium',attachmentIds});
+  await app.chat.idle();
+  const {cwd} = bridge.calls.find(c => c.kind === 'thread');
+  const paths = JSON.parse(input.text.match(/\["input-.*?"\]/)[0]);
+  assert.equal(paths.length,2);
+  assert.notEqual(paths[0],paths[1]);
+  assert.equal(input.text.includes(cwd),false);
+  assert.deepEqual(readFileSync(join(cwd,paths[0])),original);
+  assert.deepEqual(input.localImages,[join(cwd,paths[1])]);
+  assert.deepEqual(readFileSync(input.localImages[0]),png);
+  writeFileSync(join(cwd,paths[0]),'已被编辑');
+  const download = await member.get('files/input/'+attachmentIds[0]);
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()),original);
+  assert.equal(app.chat.history(me,conversationId).conversation.title,'截图.png');
+});
+
 test('旧额度不再生效，保留可写上下文、文件额度和单条消息限制', async t => {
   const bridge = codexDouble();
   const {app, base} = await setup(t, bridge.connect);

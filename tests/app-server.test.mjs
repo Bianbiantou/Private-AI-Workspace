@@ -61,6 +61,12 @@ test('关联早到事件、忽略其他轮次、拒绝审批、优先采用最�
   assert.equal((await c.turns(id)).data[0].status, 'completed');
 });
 
+test('图片按选择顺序作为本地图片输入传给 Codex', async t => {
+  const c = await session(t,'input-images');
+  const result = await c.run({...input,localImages:['input-1/照片.jpg','input-1/截图.png']});
+  assert.equal(result.status,'completed');
+});
+
 test('成员对话与个人版一样使用可写工作区，不能同时要求关闭工具', async t => {
   const c = await session(t);
   assert.equal((await c.thread({cwd: process.cwd(), writable: true, model: 'test-model'})).id, 'thread');
