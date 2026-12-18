@@ -121,9 +121,16 @@ test('串行执行并等待中断的最终确认', async t => {
   assert.equal((await task).status, 'interrupted');
 });
 
-test('轮次超时请求中断', async t => {
-  const c = await session(t, 'wait', {turnTimeout: 50});
-  assert.equal((await c.run(input)).status, 'interrupted');
+test('单轮超过 10 分钟仍可正常完成，不会自动请求中断', async t => {
+  const c = await session(t);
+  const interrupt = t.mock.method(c, 'interrupt');
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const started = Promise.withResolvers();
+  const task = c.run({...input, onStart: started.resolve});
+  await started.promise;
+  t.mock.timers.tick(60 * 60 * 1000);
+  assert.deepEqual(await task, {turnId: 'turn-1', status: 'completed', reply: '完成'});
+  assert.equal(interrupt.mock.callCount(), 0);
 });
 
 test('子进程退出、损坏 JSONL、超时及命令不存在均能收尾', async t => {

@@ -162,7 +162,11 @@ console.log(`${direct ? 'Private AI Workspace' : 'Dot 网页工作台'}：http:/
 tunnel?.start();
 void service.refresh().catch(()=>{});
 const tick=setInterval(()=>{void service.tick().catch(()=>{});void events?.tick().catch(()=>{});},5000);
-const refresh=setInterval(()=>void service.refresh().catch(()=>{}),120000);
+const refresh=setInterval(()=>{
+  // A background account or model lookup can time out and close the shared Codex connection.
+  if (direct && service.ticking) return;
+  void service.refresh().catch(()=>{});
+},120000);
 function close(){
   clearInterval(tick); clearInterval(refresh); clearTimeout(invalidation);
   for (const res of subscribers) res.end();

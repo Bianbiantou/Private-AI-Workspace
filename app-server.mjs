@@ -68,10 +68,9 @@ export class AppServer {
   #buffer = '';
 
   constructor({command = process.env.CODEX_APP_RUNTIME_CLI_PATH || 'codex', args = ['app-server', '--listen', 'stdio://'],
-               cwd, rpcTimeout = 30000, turnTimeout = 600000} = {}) {
+               cwd, rpcTimeout = 30000} = {}) {
     if (process.getuid?.() === 0) throw new Error('请使用非 root 用户运行 Codex。');
     this.rpcTimeout = rpcTimeout;
-    this.turnTimeout = turnTimeout;
     const child = this.#child = spawn(command, args, {
       cwd, env: codexEnvironment(process.env), windowsHide: true, stdio: ['pipe', 'pipe', 'ignore']
     });
@@ -250,7 +249,7 @@ export class AppServer {
     const done = Promise.withResolvers();
     // The child can exit while turn/start itself is still pending.
     done.promise.catch(() => {});
-    let turnId, timer, grace;
+    let turnId;
     const notify = (method, p) => {
       if (!['item/started', 'item/agentMessage/delta', 'item/completed', 'turn/completed', 'thread/tokenUsage/updated'].includes(method)) return;
       if (!turnId) return early.push([method, p]);
@@ -287,15 +286,10 @@ export class AppServer {
       onStart?.(turnId);
       for (const [method, p] of early) notify(method, p);
       if (terminal.has(turn.status)) notify('turn/completed', {turn});
-      timer = setTimeout(() => {
-        grace = setTimeout(() => this.close(new Error('任务超时，中断结果待核对。')), 5000);
-        this.interrupt(threadId, turnId).catch(e => this.close(e));
-      }, this.turnTimeout);
+      // The RPC deadline covers turn/start only. Wait for Codex to finish or confirm a manual stop.
       return await done.promise;
     } finally {
       this.#active = null;
-      clearTimeout(timer);
-      clearTimeout(grace);
     }
   }
 }
