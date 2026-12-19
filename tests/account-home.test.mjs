@@ -26,12 +26,20 @@ test('管理员登录后直达对话，成员管理保留统计并移除额度�
   });
   const chat = {today:2,pending:1,tokens:900};
   const owner = {id:'owner',role:'owner',username:'admin',sessions:1,chat};
+  const member = {id:'member',role:'member',username:'alice',sessions:1,chat,networkAccess:false};
   const calls = [];
-  globalThis.fetch = async url => {
+  globalThis.fetch = async (url,init) => {
     calls.push(url);
     if (url === '/api/me') return Response.json({...owner,sessionId:'s',csrf:'token'});
     if (url === '/api/chats') return Response.json({quota:chat,models:[],conversations:[],connection:{ok:false}});
-    if (url === '/api/admin/dashboard') return Response.json({users:[owner],invitations:[],chats:[]});
+    if (url === '/api/admin/dashboard') return Response.json({users:[owner,member],invitations:[],chats:[]});
+    if (url === '/api/admin/network') {
+      assert.equal(init.headers['X-PAW-CSRF'],'token');
+      assert.equal(init.headers['X-PAW-Session'],'s');
+      assert.deepEqual(JSON.parse(init.body),{userId:member.id,enabled:!member.networkAccess});
+      member.networkAccess = !member.networkAccess;
+      return Response.json({ok:true});
+    }
     assert.fail(url);
   };
   $('#modal').showModal = function () { this.open = true; };
@@ -49,6 +57,17 @@ test('管理员登录后直达对话，成员管理保留统计并移除额度�
   assert.equal($('#modal-body form'),null);
   assert.match($('#modal-body').textContent,/900 Token/);
   $('#close').click();
+  for (const enabled of [false,true]) {
+    await $('#members .row:last-child button').onclick();
+    const toggle = $('#modal-body [role=switch]');
+    assert.equal(toggle.getAttribute('aria-checked'),String(enabled));
+    await toggle.onclick();
+    assert.match($('#modal-body').textContent,/alice/);
+    assert.equal(member.networkAccess,enabled);
+    await $('#modal-body .actions button:last-child').onclick();
+    assert.equal(member.networkAccess,!enabled);
+    assert.match($('#members .row:last-child').textContent,enabled ? /联网已关闭/ : /联网已开启/);
+  }
   await $('[data-view=chat]').onclick();
   assert.equal($('#chat-quota'),null);
   assert.ok($('#open-usage'));

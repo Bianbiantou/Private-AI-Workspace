@@ -115,6 +115,27 @@ function memberSettings(user) {
   body.append(label(user.username,user.role === 'owner' ? '管理员' : user.disabled ? '已停用' : '普通成员'));
   body.append(el('p','累计 ' + user.chat.tokens.toLocaleString('zh-CN') + ' Token · 今日发送 ' +
     user.chat.today + ' 条 · 待回复 ' + user.chat.pending + ' 条','subtle'));
+  const enabled = user.networkAccess === true;
+  const toggle = action(enabled ? '已开启' : '已关闭',() => {
+    const verb = enabled ? '关闭' : '开启';
+    const box = dialog(verb + '联网权限');
+    const message = enabled
+      ? '将停止 ' + user.username + ' 正在运行的联网对话。排队中和后续消息将按关闭后的权限执行。'
+      : user.username + ' 的对话命令将可以访问公网，包括下载依赖和向外部网站发送文件。仅为可信账号开启。排队中的消息也会使用新权限。';
+    const controls = el('div','','actions');
+    controls.append(action('返回',() => memberSettings(user),'outline'),action('确认' + verb,async () => {
+      await api('admin/network',{userId:user.id,enabled:!enabled});
+      close();
+      toast(user.username + ' 的联网权限已' + verb);
+      await refresh();
+    },enabled ? 'danger' : 'primary'));
+    box.append(el('p',message,'subtle'),controls);
+  },'network-toggle');
+  toggle.setAttribute('role','switch');
+  toggle.setAttribute('aria-label',user.username + ' 的联网权限');
+  toggle.setAttribute('aria-checked',String(enabled));
+  toggle.disabled = !!user.disabled;
+  body.append(between(label('联网权限',user.disabled ? '启用账号后可设置' : '允许对话中的命令访问公网，限制内网访问。'),toggle));
   if (user.role === 'owner') return;
   const buttons = el('div','','actions');
   const title = user.disabled ? '启用账号' : '停用账号';
@@ -150,7 +171,7 @@ function dashboard({users,invitations,chats}) {
   $('members').replaceChildren(...users.map(user => {
     const c = user.chat;
     const description = '今日消息 ' + c.today +
-      ' · 待回复 ' + c.pending + ' · ' + user.sessions + ' 个登录';
+      ' · 待回复 ' + c.pending + ' · ' + user.sessions + ' 个登录 · ' + (user.networkAccess ? '联网已开启' : '联网已关闭');
     return between(label(user.username,description),
       el('span',user.disabled ? '已停用' : user.role === 'owner' ? '管理员' : '成员', 'badge ' + (user.disabled ? 'failed' : 'green')),
       action('管理',() => memberSettings(user)));
@@ -409,6 +430,8 @@ function chooseChat(item) {
 $('chat-info').onclick = () => {
   dialog('关于成员对话').append(
     el('p','你和其他成员共用管理员的 Codex 登录和模型额度。每个对话有独立目录，Codex 可在其中读写文件和执行命令。'),
+    el('p',state.me.networkAccess ? '联网权限已开启。对话中的命令可访问公网，注意保护敏感文件。' :
+      '联网权限已关闭。需要下载依赖或访问公网时，请联系管理员。'),
     el('p','每条消息最多 12,000 字，每人最多 2 条待处理消息。图片使用 Codex 内置生图工具，画面比例为生成偏好。'),
     el('p','点「＋」选择图片和文件，也可以拖入文件或粘贴截图。每条消息可附 12 个文件，合计最多 600 MiB。发送时才会上传。'),
     el('p','用量分析按 UTC+8 统计。共享周额度按每轮前后的变化估算，存在取整和其他设备同时使用的误差。','subtle')

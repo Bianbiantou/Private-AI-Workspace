@@ -47,14 +47,30 @@ for await (const line of createInterface({input: process.stdin})) {
     if (challenge) send({id: challenge, result: {account: {type: 'chatgpt'}}});
   } else if (method === 'thread/start' || method === 'thread/resume') {
     assert.equal(p.approvalPolicy, 'never');
-    if (p.developerInstructions) {
+    if (p.permissions) {
+      assert.equal(p.permissions,'paw-public');
+      assert.equal(p.sandbox,undefined);
+      assert.deepEqual(p.runtimeWorkspaceRoots,[p.cwd]);
+      const rules = p.config.permissions[p.permissions];
+      assert.equal(p.config.features.network_proxy,true);
+      assert.equal(rules.network.enabled,true);
+      assert.equal(rules.network.allow_local_binding,false);
+      assert.equal(rules.network.allow_upstream_proxy,false);
+      assert.equal(rules.network.domains['*'],'allow');
+      assert.equal(rules.filesystem[':minimal'],'read');
+      assert.equal(rules.filesystem[':workspace_roots']['.'],'write');
+      assert.equal(p.config.shell_environment_policy.inherit,'none');
+    } else if (p.developerInstructions) {
       assert.equal(p.developerInstructions, chatInstruction);
       assert.deepEqual(p.config, chatConfig);
       assert.equal(p.sandbox, 'read-only');
     } else assert.equal(p.config, undefined);
     if (method === 'thread/resume') assert.equal(p.threadId, 'thread');
-    ok({thread: {id: 'thread', cwd: p.cwd, status: {type: 'idle'}}, sandbox: {
-      type: p.sandbox === 'workspace-write' ? 'workspaceWrite' : 'readOnly', networkAccess: mode === 'network'
+    ok({thread: {id: 'thread', cwd: p.cwd, status: {type: 'idle'}}, approvalPolicy:p.approvalPolicy,
+      activePermissionProfile:mode === 'unmanaged' ? null : {id:p.permissions},
+      runtimeWorkspaceRoots:mode === 'other-root' ? ['/'] : p.runtimeWorkspaceRoots, sandbox: {
+      type: p.sandbox === 'workspace-write' || p.permissions ? 'workspaceWrite' : 'readOnly',
+      networkAccess: mode === 'network' || (!!p.permissions && mode !== 'ignored')
     }});
   } else if (method === 'turn/start') {
     assert.equal(p.input[0].type, 'text');

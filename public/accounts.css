@@ -380,6 +380,18 @@ body:has(#chat:not([hidden])) #toast {bottom:calc(38px + env(safe-area-inset-bot
 #modal-body>.row:first-child {padding-top:0}
 #modal-body>.row+.hint {margin-top:0}
 #modal-body>.row strong {overflow-wrap:anywhere}
+.network-toggle {
+  display:inline-flex;align-items:center;gap:8px;padding:8px 0 8px 4px;min-height:44px;
+  font-size:13px;color:var(--muted);white-space:nowrap;
+}
+.network-toggle::after {
+  content:"";width:44px;height:26px;border-radius:16px;background:
+    radial-gradient(circle at 13px 50%,white 9px,transparent 10px) var(--muted);
+}
+.network-toggle[aria-checked=true] {color:var(--accent-ink)}
+.network-toggle[aria-checked=true]::after {
+  background:radial-gradient(circle at 31px 50%,var(--on-action) 9px,transparent 10px) var(--action);
+}
 #close {font-size:24px;margin:-6px -6px -6px 0;color:var(--muted)}
 #toast:empty {display:none}
 body:has(dialog[open]) {overflow:hidden}

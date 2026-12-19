@@ -111,6 +111,9 @@ export class Accounts {
       CREATE TABLE IF NOT EXISTS key_verification(id INTEGER PRIMARY KEY CHECK(id=1), tag TEXT NOT NULL);
     `);
     this.#transaction(() => {
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='network_access'").get()) {
+        db.exec('ALTER TABLE users ADD COLUMN network_access INTEGER NOT NULL DEFAULT 0 CHECK(network_access IN (0,1))');
+      }
       const tag = createHmac('sha256',this.#key).update('paw:accounts:totp-key:v1').digest('hex');
       const record = db.prepare('SELECT tag FROM key_verification WHERE id=1').get();
       const mismatch = '账号密钥与数据库不匹配，请从同一份备份恢复。';
@@ -326,9 +329,9 @@ export class Accounts {
   }
   session(secret) {
     if (!credential(secret)) return null;
-    const row = this.db.prepare(`SELECT u.id,u.username,u.role,u.daily_limit,u.queue_limit,s.id AS sessionId,s.expires
+    const row = this.db.prepare(`SELECT u.id,u.username,u.role,u.daily_limit,u.queue_limit,u.network_access AS networkAccess,s.id AS sessionId,s.expires
       FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.hash=? AND s.expires>? AND u.disabled=0`).get(digest(secret), this.now());
-    return row ? {...row, csrf:createHmac('sha256', this.#key).update('csrf:' + secret).digest('base64url')} : null;
+    return row ? {...row, networkAccess:row.networkAccess === 1, csrf:createHmac('sha256', this.#key).update('csrf:' + secret).digest('base64url')} : null;
   }
   sessions(userId) {
     return this.db.prepare('SELECT id,created,expires,client FROM sessions WHERE user_id=? AND expires>? ORDER BY created DESC,rowid DESC').all(userId, this.now());
@@ -338,13 +341,22 @@ export class Accounts {
   }
   revokeAll(userId) { this.db.prepare('DELETE FROM sessions WHERE user_id=?').run(userId); }
   users() {
-    return this.db.prepare('SELECT id,username,role,created,disabled,daily_limit,queue_limit FROM users ORDER BY created').all();
+    return this.db.prepare('SELECT id,username,role,created,disabled,daily_limit,queue_limit,network_access AS networkAccess FROM users ORDER BY created')
+      .all().map(row => ({...row,networkAccess:row.networkAccess === 1}));
+  }
+  setNetwork(userId, enabled) {
+    check(typeof enabled === 'boolean', '请指定是否允许联网。');
+    check(this.db.prepare('UPDATE users SET network_access=? WHERE id=? AND disabled=0').run(Number(enabled),userId).changes,
+      '账号不存在或已停用。',404);
   }
   disable(userId, disabled) {
     check(typeof disabled === 'boolean', '需要指定账号状态。');
     this.#transaction(() => {
       check(this.db.prepare("UPDATE users SET disabled=? WHERE id=? AND role='member'").run(Number(disabled), userId).changes, '无法修改此账号。');
-      if (disabled) this.revokeAll(userId);
+      if (disabled) {
+        this.db.prepare('UPDATE users SET network_access=0 WHERE id=?').run(userId);
+        this.revokeAll(userId);
+      }
     });
   }
   limits(userId, daily, queued) {

@@ -55,7 +55,8 @@ export function safeCause(error) {
   return '对话没有完成，请稍后再试。';
 }
 
-// 成员共用管理员的 Codex 登录。每个对话使用与个人版相同的可写工作区，目录按成员隔离。
+// The catalog and offline chats share a client. Online turns own a short-lived
+// process so that no later thread can inherit its proxy or active permissions.
 export class MemberChat {
   #limits = new LimitSampler();
   #worker;
@@ -64,6 +65,7 @@ export class MemberChat {
   #notifyConnection = false;
   #wakePending = false;
   #active;
+  #online;
   #stopping = false;
   #cancelRequested = new Set();
   constructor(root, {accounts, connect = connectMemberCodex, changed = () => {}, now = Date.now}) {
@@ -152,6 +154,10 @@ export class MemberChat {
   }
   #stopActive(messageId) {
     this.#cancelRequested.add(messageId);
+    if (this.#online?.id === messageId) {
+      void this.#online.client?.close();
+      return;
+    }
     const active = this.#active;
     if (!active || active.id !== messageId) return;
     const stop = active.turnId
@@ -352,34 +358,49 @@ export class MemberChat {
     if (running) this.#stopActive(running.id);
     this.changed(userId);
   }
+  revokeNetwork(userId) {
+    if (this.#online?.userId === userId) this.#stopActive(this.#online.id);
+  }
   async #execute(row) {
     const user = this.accounts.users().find(item => item.id === row.user_id);
     if (!user || user.disabled) return this.disable(row.user_id);
     if (!this.db.prepare(`UPDATE messages SET status='running', started=?, error='' WHERE id=? AND status='queued'`).run(this.now(), row.id).changes) return;
     this.changed(row.user_id);
     let partial = '', lastWrite = 0, conversation;
+    const networkAccess = user.networkAccess === true;
+    if (networkAccess) this.#online = {id:row.id, userId:user.id};
     try {
       conversation = this.db.prepare('SELECT * FROM conversations WHERE id=? AND user_id=?').get(row.conversation_id, row.user_id);
       if (this.#stopping) throw new Error('服务正在关闭。');
       await this.refresh();
       const cwd = this.#directory(row.user_id, row.conversation_id);
       let remoteId = conversation.remote_id;
+      let client = this.client;
+      if (networkAccess) {
+        // A loaded offline thread may retain the old transcript on resume.
+        // Release it before opening the same id in a different process.
+        if (remoteId) await this.client.close();
+        if (this.#stopping || this.#cancelRequested.has(row.id)) return this.#finish(row.id,'interrupted','已停止。');
+        client = this.#online.client = await this.connect({cwd,networkAccess:true});
+      }
+      if (this.#stopping || this.#cancelRequested.has(row.id)) return this.#finish(row.id,'interrupted','已停止。');
       if (remoteId) {
         try {
-          const existing = await this.client.read(remoteId);
+          const existing = await client.read(remoteId);
           if (!['notLoaded', 'idle'].includes(existing.status?.type)) {
             this.#dropThread(conversation.id);
             remoteId = null;
           }
-        } catch {
+        } catch (error) {
+          if (client.closed || this.#cancelRequested.has(row.id)) throw error;
           this.#dropThread(conversation.id);
           remoteId = null;
         }
       }
       if (this.db.prepare('SELECT status FROM messages WHERE id=?').get(row.id).status !== 'running') return;
       const [thread,before] = await Promise.all([
-        this.client.thread({cwd, model:row.model, writable:true, ...(remoteId && {threadId: remoteId})}),
-        this.#limits.read(this.client, this.now, 3000)
+        client.thread({cwd, model:row.model, writable:true, networkAccess, ...(remoteId && {threadId: remoteId})}),
+        this.#limits.read(client, this.now, 3000)
       ]);
       if (!thread?.cwd || !samePath(realpathSync(thread.cwd), cwd)) throw new Error('对话目录不匹配。');
       if (!remoteId) this.db.prepare('UPDATE conversations SET remote_id=? WHERE id=?').run(thread.id, conversation.id);
@@ -392,7 +413,7 @@ export class MemberChat {
         (row.text.trim() ? row.text : '请简要说明附件内容。') : row.text;
       this.#active = {id: row.id, userId: row.user_id, threadId: thread.id, turnId: ''};
       let image, reportedWeek;
-      const result = await this.client.run({
+      const result = await client.run({
         threadId: thread.id, model: row.model, effort: row.effort,
         text: row.image_ratio ? imagePrompt(prompt,row.image_ratio) : memberPrompt(prompt),
         localImages,
@@ -446,7 +467,7 @@ export class MemberChat {
       // Keep the queue serial until the boundary has been sampled.
       if (before?.week && !this.#stopping) {
         this.changed(row.user_id);
-        const after = await this.#limits.read(this.client, this.now);
+        const after = await this.#limits.read(client, this.now);
         const week = after?.week ?? reportedWeek;
         const change = weeklyChange(before.week,week);
         if (change !== null && Math.min(week.reset,before.week.reset) > this.now()) {
@@ -460,11 +481,16 @@ export class MemberChat {
         const reason = error instanceof RequestError && error.status === 507 ? error.message : safeCause(error);
         this.#finish(row.id, cancelled ? 'interrupted' : 'failed', cancelled ? '已停止。' : reason, cancelled ? partial : '');
       }
-      if (this.client?.closed) {
+      if (!networkAccess && this.client?.closed) {
         this.catalog = [];
         this.connection = {ok: false, error: safeCause(error)};
       }
     } finally {
+      if (this.#online) {
+        const online = this.#online;
+        this.#online = null;
+        await online.client?.close().catch(() => {});
+      }
       this.#cancelRequested.delete(row.id);
       if (this.#active?.id === row.id) this.#active = null;
       this.changed(row.user_id);
@@ -496,6 +522,7 @@ export class MemberChat {
   async idle() { while (this.#worker) await this.#worker; }
   async close() {
     this.#stopping = true;
+    this.#online?.client?.close();
     try { await this.client?.close(); } catch { /* 连接已经结束。 */ }
     await this.idle();
     this.db.close();

@@ -1,6 +1,7 @@
-import {spawnSync,execFileSync} from 'node:child_process';
+import {spawn,spawnSync,execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {mkdirSync,rmSync} from 'node:fs';
+import {mkdirSync,rmSync,writeFileSync} from 'node:fs';
+import {createInterface} from 'node:readline';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {sshClient,sshTarget} from './ssh-target.mjs';
@@ -38,7 +39,7 @@ export function prepare(repo=workspace) {
   git('merge-base','--is-ancestor',memberRelease,tip);
   // Only the pinned history includes changes to the service template. Check
   // every later commit, including changes to the Codex bridge and its fixture.
-  const allowed = /^(?:public\/[\w.-]+|tests\/(?:[\w.-]+\.test|fixtures\/app-server)\.mjs|(?:private-server|member-chat|chat-usage|chat-images|chat-files|chat-inputs|app-server|server|service|models|jobs|tailnet)\.mjs|scripts\/(?:(?:connect|open-personal|ssh-target|update-frontend|check-tailnet|private-https)\.mjs|(?:apply-frontend|open-private)\.sh)|(?:Update-PAW|Open-PAW|Open-Personal)\.cmd|README\.md|docs\/(?:Accounts|Debian)\.md)$/;
+  const allowed = /^(?:public\/[\w.-]+|tests\/(?:[\w.-]+\.test|fixtures\/app-server)\.mjs|(?:private-server|identity|member-chat|chat-usage|chat-images|chat-files|chat-inputs|app-server|server|service|models|jobs|tailnet)\.mjs|scripts\/(?:(?:connect|open-personal|ssh-target|update-frontend|check-network|check-tailnet|private-https)\.mjs|(?:apply-frontend|open-private)\.sh)|(?:Update-PAW|Open-PAW|Open-Personal)\.cmd|README\.md|docs\/(?:Accounts|Debian)\.md)$/;
   const paths=git('log','--no-merges','--no-renames','--format=','--name-only','-z',memberRelease+'..'+tip).split('\0').filter(Boolean);
   const unsupported=paths.find(path=>!allowed.test(path));
   if(unsupported || git('rev-list','--merges',baseline+'..'+tip)) {
@@ -79,6 +80,34 @@ function run(tool,args,cwd) {
   if(result.error)throw result.error;
   if(result.status!==0) throw new Error('未能完成同步。请检查上方提示，确认主机指纹、连接和服务器任务状态后重试。');
 }
+// Keep password prompts on the local console. Only fixed deployment markers,
+// never SSH output, addresses or credentials, go into the local receipt.
+async function applyRemote(target,pkg) {
+  const receipt=join(pkg.directory,'update-result.json');
+  const status={version:pkg.tip,checks:[],state:'running'};
+  const save=()=>writeFileSync(receipt,JSON.stringify(status)+'\n',{mode:0o600});
+  save();
+  const ssh=spawn(sshClient('ssh'),[...flags,'-t',target,remoteCommand(pkg)],{
+    cwd:pkg.directory,stdio:['inherit','pipe','inherit'],shell:false
+  });
+  const done=new Promise((resolve,reject)=>{
+    ssh.once('error',reject);
+    ssh.once('close',resolve);
+  });
+  const lines=createInterface({input:ssh.stdout,crlfDelay:Infinity});
+  lines.on('line',line=>{
+    console.log(line);
+    const match=/^PAW_NETWORK ([a-z0-9-]{1,48})$/.exec(line);
+    if(match) { status.checks.push(match[1]); save(); }
+  });
+  try {
+    if(await done!==0) throw new Error('服务器更新失败，请检查上方提示。');
+    status.state='verified';
+  } catch (error) {
+    status.state='failed';
+    throw error;
+  } finally { save(); }
+}
 async function update(){
   const pkg=prepare();
   try {
@@ -91,7 +120,7 @@ async function update(){
     console.log('成员对话共用服务器的 Codex 额度，允许在对话目录内写文件和执行命令。');
     console.log('传输和更新分别使用系统 OpenSSH，可能两次提示 Debian 登录密码。密码不会由 PAW 读取或保存。');
     run('scp',[pkg.name,target+':projects/private-ai-workspace/.git/'+pkg.name],pkg.directory);
-    run('ssh',['-t',target,remoteCommand(pkg)],pkg.directory);
+    await applyRemote(target,pkg);
     console.log('升级完成。请重新打开手机工作台，或在已打开的网页上刷新。点击 PAW 图标可重播动画。');
   } finally {
     rmSync(pkg.path,{force:true});

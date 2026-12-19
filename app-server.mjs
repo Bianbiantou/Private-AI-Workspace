@@ -1,8 +1,34 @@
 import {spawn} from 'node:child_process';
+import {realpathSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {dirname, join} from 'node:path';
 import {visibleModels} from './models.mjs';
 
 const terminal = new Set(['completed', 'interrupted', 'failed']);
 const maxLine = 32 * 1024 * 1024;
+
+const publicProfile = 'paw-public';
+
+// The proxy is part of the command sandbox. A plain network_access=true
+// would also expose loopback, private services and the host's proxy.
+export function publicNetworkConfig(cwd) {
+  const nodeRoot = dirname(dirname(realpathSync(process.execPath)));
+  const filesystem = {':minimal':'read',':workspace_roots':{'.':'write','.codex':'read','.agents':'read'}};
+  // The per-user Debian install keeps Node/npm outside the system toolchain.
+  if (nodeRoot.startsWith(join(homedir(),'.local','share','paw') + '/node-v')) filesystem[nodeRoot] = 'read';
+  const network = {enabled:true, mode:'full', proxy_url:'http://127.0.0.1:0',
+    enable_socks5:false, enable_socks5_udp:false, allow_local_binding:false, allow_upstream_proxy:false,
+    dangerously_allow_non_loopback_proxy:false, dangerously_allow_all_unix_sockets:false,
+    domains:{'*':'allow',localhost:'deny','**.localhost':'deny','**.local':'deny','**.ts.net':'deny'}};
+  return {
+    features:{network_proxy:true}, default_permissions:publicProfile,
+    permissions:{[publicProfile]:{filesystem,network}},
+    shell_environment_policy:{inherit:'none',set:{
+      PATH:[dirname(realpathSync(process.execPath)),'/usr/local/bin','/usr/bin','/bin'].join(':'),
+      HOME:cwd,TMPDIR:cwd,LANG:'C.UTF-8',npm_config_cache:join(cwd,'.npm-cache')
+    }}
+  };
+}
 
 // Only the server operator can opt in. No proxy URLs from browser requests.
 export function codexEnvironment(env) {
@@ -65,14 +91,17 @@ export class AppServer {
   #active;
   #child;
   #closed;
+  #networkAccess;
   #buffer = '';
 
   constructor({command = process.env.CODEX_APP_RUNTIME_CLI_PATH || 'codex', args = ['app-server', '--listen', 'stdio://'],
-               cwd, rpcTimeout = 30000} = {}) {
+               cwd, rpcTimeout = 30000, networkAccess = false} = {}) {
     if (process.getuid?.() === 0) throw new Error('请使用非 root 用户运行 Codex。');
+    this.#networkAccess = networkAccess === true;
     this.rpcTimeout = rpcTimeout;
     const child = this.#child = spawn(command, args, {
-      cwd, env: codexEnvironment(process.env), windowsHide: true, stdio: ['pipe', 'pipe', 'ignore']
+      cwd, env: codexEnvironment(process.env), windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+      detached: this.#networkAccess && process.platform === 'linux'
     });
     this.exited = new Promise(resolve => child.once('close', resolve));
     const broken = () => this.close(new Error('Codex 连接中断，执行结果待核对。'));
@@ -104,7 +133,7 @@ export class AppServer {
     try {
       await client.#rpc('initialize', {
         clientInfo: {name: 'private_ai_workspace', title: 'Private AI Workspace', version: '0.1.0'},
-        capabilities: null
+        capabilities: client.#networkAccess ? {experimentalApi:true} : null
       });
       client.#write({method: 'initialized', params: {}});
       return client;
@@ -126,6 +155,10 @@ export class AppServer {
     this.#pending.clear();
     this.#active?.reject(error);
     this.#child.stdin.destroy();
+    if (this.#networkAccess && process.platform === 'linux' && this.#child.pid && this.#child.exitCode === null) {
+      // The npm launcher and its proxy must also stop on revocation.
+      try { process.kill(-this.#child.pid,'SIGTERM'); } catch { /* already exited */ }
+    }
     this.#child.kill();
     return this.exited;
   }
@@ -215,16 +248,28 @@ export class AppServer {
     return visibleModels(models.sort((a,b) => Number(b.isDefault) - Number(a.isDefault)));
   }
 
-  async thread({cwd, threadId, model, writable = false, chat = false}) {
+  async thread({cwd, threadId, model, writable = false, chat = false, networkAccess = false}) {
     if (chat && writable) throw new Error('成员对话不能写入工作区。');
+    if (networkAccess !== this.#networkAccess || (networkAccess && !writable)) throw new Error('Codex 联网权限不匹配。');
     const params = {cwd, model, approvalPolicy: 'never', sandbox: writable ? 'workspace-write' : 'read-only'};
+    if (networkAccess) {
+      delete params.sandbox;
+      params.permissions = publicProfile;
+      params.runtimeWorkspaceRoots = [cwd];
+      params.config = publicNetworkConfig(cwd);
+    }
     if (chat) Object.assign(params, {config: chatConfig, developerInstructions: chatInstruction});
     const response = threadId
       ? await this.#rpc('thread/resume', {...params, threadId, excludeTurns: true})
       : await this.#rpc('thread/start', {...params, ephemeral: false});
     if (!response.thread?.id || (threadId && response.thread.id !== threadId)) throw new Error('Codex 对话编号不匹配。');
-    if (response.sandbox?.type !== (writable ? 'workspaceWrite' : 'readOnly') || response.sandbox.networkAccess) {
-      throw new Error('Codex 未采用要求的沙箱策略，已停止发送。');
+    if (response.sandbox?.type !== (writable ? 'workspaceWrite' : 'readOnly') || response.sandbox.networkAccess !== networkAccess ||
+        (networkAccess && (response.activePermissionProfile?.id !== publicProfile || response.approvalPolicy !== 'never' ||
+          response.runtimeWorkspaceRoots?.length !== 1 || response.runtimeWorkspaceRoots[0] !== cwd))) {
+      const error = new Error('Codex 未采用要求的沙箱策略，已停止发送。');
+      error.code = !networkAccess ? 'offline' : response.activePermissionProfile?.id !== publicProfile ? 'profile' :
+        response.sandbox?.type !== 'workspaceWrite' ? 'workspace' : response.sandbox?.networkAccess !== true ? 'permission' : 'roots';
+      throw error;
     }
     return response.thread;
   }

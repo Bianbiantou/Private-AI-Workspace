@@ -52,6 +52,8 @@ verify_running() {
       for path in /api/setup /private.js /accounts.css /attachments.js /upload.js; do
         curl --noproxy '*' -fsS --max-time 4 "http://127.0.0.1:$port$path" >/dev/null || return 1
       done
+      curl --noproxy '*' -fsS --max-time 4 "http://127.0.0.1:$port/private.js" | grep -F 'admin/network' >/dev/null || return 1
+      echo 'PAW_NETWORK account-service-ok'
     fi
   done
 }
@@ -106,7 +108,8 @@ check_idle
     node --no-warnings --test tests/appearance.test.mjs tests/chat-ui.test.mjs tests/account-home.test.mjs \
       tests/access-ui.test.mjs tests/private-ui.test.mjs tests/pwa.test.mjs \
       tests/availability.test.mjs tests/tailnet.test.mjs tests/startup.test.mjs \
-      tests/app-server.test.mjs tests/member-chat.test.mjs tests/member-chat-ui.test.mjs tests/private-web.test.mjs
+      tests/identity.test.mjs tests/app-server.test.mjs tests/member-chat.test.mjs tests/member-chat-ui.test.mjs tests/private-web.test.mjs
+    node scripts/check-network.mjs
   )
 )
 [[ $(git rev-parse HEAD) == "$previous" && -z $(git status --porcelain) ]] || {

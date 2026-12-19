@@ -51,6 +51,27 @@ test('只有终端签发的一次性初始化码能创建管理员，密码和�
   assert.throws(() => new Accounts(root), /备份/);
 });
 
+test('旧账号升级默认断网，每人单独保存，重启保留，停用后清除授权', async t => {
+  const {accounts:a,begin,complete,root,now} = fixture(t);
+  const owner = complete(await begin(a.setup().code));
+  const member = complete(await begin(a.invite().code,'alice'));
+  a.db.exec('ALTER TABLE users DROP COLUMN network_access');
+  a.close();
+  const b = new Accounts(root,{now});
+  const id = b.session(member.secret).id;
+  assert.ok(b.users().every(u => u.networkAccess === false));
+  b.setNetwork(id,true);
+  b.close();
+  const c = new Accounts(root,{now});
+  assert.equal(c.session(member.secret).networkAccess,true);
+  assert.equal(c.session(owner.secret).networkAccess,false);
+  c.disable(id,true);
+  assert.throws(() => c.setNetwork(id,true),/停用/);
+  c.disable(id,false);
+  assert.equal(c.users().find(u => u.id === id).networkAccess,false);
+  c.close();
+});
+
 test('验证器动态码只能使用一次，包括同时登录和数据库重启后的情况', async t => {
   const {accounts:a, begin, complete, otp, next, password, root, now} = fixture(t);
   const enrollment = await begin(a.setup().code);

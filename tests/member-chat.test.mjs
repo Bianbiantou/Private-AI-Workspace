@@ -357,6 +357,62 @@ test('慢速连接期间先返回本人历史，检查失败后可手动重连�
   assert.equal(bridge.calls.length,0);
 });
 
+test('管理员单独授予联网，拒绝伪造、跨成员影响和旧会话，撤权中断并让排队消息离线续聊', async t => {
+  const clients = [];
+  const {app,base} = await setup(t,async options => {
+    const bridge = codexDouble(), codex = await bridge.connect();
+    clients.push({options,codex,calls:bridge.calls});
+    return codex;
+  });
+  const owner = client(base), member = client(base), other = client(base);
+  await owner.enroll('admin',app.accounts.setup().code);
+  const alice = await member.enroll('alice',app.accounts.invite().code);
+  const bob = await other.enroll('bob',app.accounts.invite().code);
+  const grant = {userId:alice.id,enabled:true};
+  assert.equal(alice.networkAccess,false);
+  assert.equal((await member.post('admin/network',grant)).status,403);
+  assert.equal((await owner.post('admin/network',grant,{'X-PAW-CSRF':'invalid'})).status,403);
+  assert.equal((await owner.post('admin/network',grant,{'X-PAW-Session':'old'})).status,401);
+  assert.equal((await owner.post('admin/network',{...grant,enabled:'true'})).status,400);
+  assert.equal((await owner.post('admin/network',{...grant,userId:randomUUID()})).status,404);
+  const chat = app.chat.create(alice).id;
+  const send = async (who,conversationId,text) => {
+    const r = await who.post('chats/send',{id:randomUUID(),conversationId,text,model:'gpt-test',effort:'medium',networkAccess:true});
+    assert.equal(r.status,201);
+    return r.json();
+  };
+  await send(member,chat,'不能自行授权');
+  await app.chat.idle();
+  assert.equal(clients[0].calls[0].networkAccess,false);
+  assert.equal((await owner.post('admin/network',grant)).status,200);
+  assert.equal((await (await member.get('me')).json()).networkAccess,true);
+  assert.equal((await (await other.get('me')).json()).networkAccess,false);
+  const board = await (await owner.get('admin/dashboard')).json();
+  assert.deepEqual(board.users.filter(u=>u.networkAccess).map(u=>u.id),[alice.id]);
+  await send(other,app.chat.create(bob).id,'其他人仍然离线');
+  await app.chat.idle();
+  assert.equal(clients[0].calls.at(-2).networkAccess,false);
+  await send(member,chat,'联网续聊');
+  await app.chat.idle();
+  assert.equal(clients[1].options.networkAccess,true);
+  assert.equal(clients[1].calls[0].threadId,'thr-1');
+  assert.equal(clients[1].calls[0].networkAccess,true);
+  assert.equal(clients[1].codex.closed,true);
+  const running = await send(member,chat,'HOLD 联网');
+  await until(() => app.chat.db.prepare('SELECT turn_id FROM messages WHERE id=?').get(running.id)?.turn_id);
+  const queued = await send(member,chat,'撤权后执行');
+  await owner.post('admin/network',{userId:bob.id,enabled:false});
+  assert.equal(clients.at(-1).codex.closed,false);
+  await owner.post('admin/network',{...grant,enabled:false});
+  await app.chat.idle();
+  const messages = app.chat.history(alice,chat).messages;
+  assert.equal(messages.find(m=>m.id===running.id).status,'interrupted');
+  assert.equal(messages.find(m=>m.id===queued.id).status,'completed');
+  assert.equal(clients.at(-1).calls[0].threadId,'thr-1');
+  assert.equal(clients.at(-1).calls[0].networkAccess,false);
+  assert.equal(clients.filter(c=>c.options.networkAccess).length,2);
+});
+
 test('队列满时拒绝新消息，停用账号会停止正在进行的对话', async t => {
   const bridge = codexDouble();
   const {app, base} = await setup(t, bridge.connect);

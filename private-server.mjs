@@ -309,7 +309,7 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
       if (['/api/revoke','/api/cancel','/api/remove','/api/admin/revoke-invite','/api/admin/cancel'].includes(path)) {
         check(validId(body.id),'记录编号无效。');
       }
-      if (['/api/admin/limits','/api/admin/disable','/api/admin/revoke','/api/admin/cancel','/api/admin/chat-cancel'].includes(path)) {
+      if (['/api/admin/limits','/api/admin/network','/api/admin/disable','/api/admin/revoke','/api/admin/cancel','/api/admin/chat-cancel'].includes(path)) {
         check(validId(body.userId),'账号编号无效。');
       }
       if (path === '/api/logout') {
@@ -342,6 +342,10 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
       } else if (owner && path === '/api/admin/limits') {
         check(body.chat === undefined, '每日对话限制已取消。');
         accounts.limits(body.userId,body.daily,body.queue);
+      } else if (owner && path === '/api/admin/network') {
+        check(same(session.sessionId,req.headers['x-paw-session']),expired,401);
+        accounts.setNetwork(body.userId,body.enabled);
+        if (!body.enabled) chat.revokeNetwork(body.userId);
       } else if (owner && path === '/api/admin/disable') {
         accounts.disable(body.userId,body.disabled);
         if (body.disabled) {

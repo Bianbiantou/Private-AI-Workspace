@@ -85,6 +85,22 @@ test('策略不符时停止发送，失败轮次不标记成功', async t => {
   assert.match(failureReason({codexErrorInfo: 'unauthorized'}), /授权/);
 });
 
+test('联网仅接受专属进程、指定目录和受管代理，续聊也校验服务端实际策略', async t => {
+  const options = {cwd:process.cwd(), writable:true,networkAccess:true};
+  const offline = await session(t);
+  await assert.rejects(offline.thread(options),/联网权限/);
+  const online = await session(t,'ok',{networkAccess:true});
+  await assert.rejects(online.thread({...options,networkAccess:false}),/联网权限/);
+  await assert.rejects(online.thread({...options,writable:false}),/联网权限/);
+  const {id} = await online.thread(options);
+  assert.equal((await online.thread({...options,threadId:id})).id,id);
+  for (const mode of ['unmanaged','other-root','ignored']) {
+    const c = await session(t,mode,{networkAccess:true});
+    await assert.rejects(c.thread(options),/沙箱/);
+    await assert.rejects(c.thread({...options,threadId:id}),/沙箱/);
+  }
+});
+
 test('仅接受显式设置的本机代理，保留主服务环境', () => {
   const env = {PATH:'path', HTTPS_PROXY:'unchanged', PAW_CODEX_PROXY:'http://127.0.0.1:7890'};
   const child = codexEnvironment(env);
