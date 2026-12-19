@@ -83,17 +83,39 @@ for(const [file,sql] of [
       db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='chat_inputs'").get() &&
       db.prepare('SELECT 1 FROM chat_inputs WHERE message_id IS NULL AND touched > ? LIMIT 1').get(Date.now()-90000);
     if(uploading || db.prepare(sql).get()) {
-      console.error('工作台仍有任务，请等任务完成后再运行升级。');
-      process.exitCode=1;
+      process.exitCode=75;
     }
   } finally {db.close();}
 }
 NODE
 }
+wait_idle() {
+  local rc waiting=0
+  while true; do
+    if check_idle; then
+      echo 'PAW_UPDATE idle'
+      return 0
+    else
+      rc=$?
+    fi
+    [[ $rc == 75 ]] || return "$rc"
+    if [[ ${PAW_WAIT_IDLE:-0} != 1 ]]; then
+      echo '工作台仍有任务，请等任务完成后再运行升级。' >&2
+      return 1
+    fi
+    if [[ $waiting == 0 ]]; then
+      echo 'PAW_UPDATE waiting-for-idle'
+      echo '正在等待对话、文件任务和上传结束，原服务保持运行。保留窗口会自动继续升级，按 Ctrl+C 可退出等待。'
+      waiting=1
+    fi
+    sleep 10
+  done
+}
 
 # Test an isolated copy of the committed files while the existing unit is
 # serving. Node resolves the unchanged dependencies from the parent checkout.
-check_idle
+wait_idle
+echo 'PAW_UPDATE testing'
 (
   root=$(pwd -P)
   [[ ! -L .git ]]
@@ -114,12 +136,14 @@ check_idle
     node scripts/check-network.mjs
   )
 )
+echo 'PAW_UPDATE tests-ok'
+wait_idle
 [[ $(git rev-parse HEAD) == "$previous" && -z $(git status --porcelain) ]] || {
   echo '测试期间服务器版本或文件有改动，已停止升级。' >&2; exit 1
 }
 git symbolic-ref -q HEAD >/dev/null
 snapshot_services
-check_idle
+check_idle || { echo '检查期间有新任务进入，未停止服务。' >&2; exit 1; }
 
 restore() {
   local code=$?

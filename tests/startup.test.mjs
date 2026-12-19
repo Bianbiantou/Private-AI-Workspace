@@ -37,6 +37,8 @@ test('启动与升级只接受 SSH 地址，升级验证文件名和提交号',a
   }
   const pkg={name:'paw-ui-'+randomUUID()+'.bundle',tip:'f'.repeat(40)};
   const command=remoteCommand(pkg);
+  assert.doesNotMatch(command,/PAW_WAIT_IDLE/);
+  assert.ok(remoteCommand(pkg,true).includes('PAW_WAIT_IDLE=1 bash "$helper"'));
   assert.ok(command.includes(pkg.tip));
   assert.ok(command.includes(pkg.name));
   assert.match(command,/bash "\$helper" [a-f0-9]{40} [a-f0-9]{40} [a-f0-9]{40}$/);

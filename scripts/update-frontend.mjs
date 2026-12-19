@@ -60,7 +60,7 @@ export function prepare(repo=workspace) {
   }
 }
 
-export function remoteCommand({name,tip}) {
+export function remoteCommand({name,tip},wait = false) {
   if (!filename.test(name) || !hash.test(tip)) throw new Error('升级包参数无效。');
   // The SSH command contains only ASCII constants, a random filename and commit IDs.
   return [
@@ -71,7 +71,7 @@ export function remoteCommand({name,tip}) {
     'test "$(git bundle list-heads "$bundle")" = "'+tip+' HEAD"',
     'git bundle unbundle "$bundle" >/dev/null',
     'git show '+tip+':scripts/apply-frontend.sh > "$helper"',
-    'bash "$helper" '+tip+' '+baseline+' '+memberRelease
+    (wait ? 'PAW_WAIT_IDLE=1 ' : '')+'bash "$helper" '+tip+' '+baseline+' '+memberRelease
   ].join('; ');
 }
 
@@ -82,12 +82,12 @@ function run(tool,args,cwd) {
 }
 // Keep password prompts on the local console. Only fixed deployment markers,
 // never SSH output, addresses or credentials, go into the local receipt.
-async function applyRemote(target,pkg) {
+async function applyRemote(target,pkg,wait) {
   const receipt=join(pkg.directory,'update-result.json');
   const status={version:pkg.tip,checks:[],state:'running'};
   const save=()=>writeFileSync(receipt,JSON.stringify(status)+'\n',{mode:0o600});
   save();
-  const ssh=spawn(sshClient('ssh'),[...flags,'-t',target,remoteCommand(pkg)],{
+  const ssh=spawn(sshClient('ssh'),[...flags,'-o','ServerAliveInterval=30','-t',target,remoteCommand(pkg,wait)],{
     cwd:pkg.directory,stdio:['inherit','pipe','inherit'],shell:false
   });
   const done=new Promise((resolve,reject)=>{
@@ -97,7 +97,7 @@ async function applyRemote(target,pkg) {
   const lines=createInterface({input:ssh.stdout,crlfDelay:Infinity});
   lines.on('line',line=>{
     console.log(line);
-    const match=/^PAW_NETWORK ([a-z0-9-]{1,48})$/.exec(line);
+    const match=/^PAW_(?:NETWORK|UPDATE) ([a-z0-9-]{1,48})$/.exec(line);
     if(match) { status.checks.push(match[1]); save(); }
   });
   try {
@@ -115,12 +115,13 @@ async function update(){
       console.log('本地升级包校验通过，版本 '+pkg.tip.slice(0,8)+'。未连接服务器。');
       return;
     }
-    const target=await sshTarget(process.argv[2]);
+    const wait=process.argv[2]==='--wait';
+    const target=await sshTarget(process.argv[wait?3:2]);
     console.log('准备同步 PAW '+pkg.tip.slice(0,8)+' 到 '+target+'。升级时请暂停上传和对话。');
     console.log('成员对话共用服务器的 Codex 额度，允许在对话目录内写文件和执行命令。');
     console.log('传输和更新分别使用系统 OpenSSH，可能两次提示 Debian 登录密码。密码不会由 PAW 读取或保存。');
     run('scp',[pkg.name,target+':projects/private-ai-workspace/.git/'+pkg.name],pkg.directory);
-    await applyRemote(target,pkg);
+    await applyRemote(target,pkg,wait);
     console.log('升级完成。请重新打开手机工作台，或在已打开的网页上刷新。点击 PAW 图标可重播动画。');
   } finally {
     rmSync(pkg.path,{force:true});
