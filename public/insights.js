@@ -170,7 +170,7 @@ export function setupInsights({api,choose,create,closeDrawer,current}) {
       section.querySelector('.breakdown-tabs [aria-pressed=true]').focus({preventScroll:true});
     };
     const help = note('按发送日统计。' + total.measured + '/' + total.messages + ' 条有 Token 记录，' +
-      total.sampled + '/' + total.messages + ' 条有周额度采样。周额度按所选日期累计，可能跨多个周期。每轮按账号百分比变化估算，受取整和其他设备影响。跨重置或缺少数据的轮次不计入。');
+      total.sampled + '/' + total.messages + ' 条有周额度采样。周额度按所选日期累计，可能跨多个周期。每轮按账号百分比变化估算，受取整和其他设备影响。并发、跨重置或缺少数据的轮次不计入。');
     section.append(title,trends(data,metric,swapMetric),breakdown(data,mode,visit,swapMode),help);
     body.replaceChildren(shared,section);
   }

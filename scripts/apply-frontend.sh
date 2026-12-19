@@ -52,7 +52,9 @@ verify_running() {
       for path in /api/setup /private.js /accounts.css /attachments.js /upload.js; do
         curl --noproxy '*' -fsS --max-time 4 "http://127.0.0.1:$port$path" >/dev/null || return 1
       done
-      curl --noproxy '*' -fsS --max-time 4 "http://127.0.0.1:$port/private.js" | grep -F 'admin/network' >/dev/null || return 1
+      for path in private.js chat.js; do
+        curl --noproxy '*' -fsS --max-time 4 "http://127.0.0.1:$port/$path" | cmp -s - "public/$path" || return 1
+      done
       echo 'PAW_NETWORK account-service-ok'
     fi
   done

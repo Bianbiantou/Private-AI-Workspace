@@ -223,7 +223,12 @@ export function setupChat({newChat, onSearch}) {
       const title = document.createElement('span');
       title.textContent = item.title = row.title;
       item.append(title);
-      if (row.archived || ('remote_id' in row && !row.remote_id)) {
+      if (row.status === 'running' || row.status === 'queued') {
+        const flag = document.createElement('small');
+        flag.dataset.status = row.status;
+        flag.textContent = row.status === 'running' ? '处理中' : '排队中';
+        item.append(flag);
+      } else if (row.archived || ('remote_id' in row && !row.remote_id)) {
         const flag = document.createElement('small');
         flag.textContent = row.archived ? '已归档' : '待创建';
         item.append(flag);

@@ -295,7 +295,7 @@ $('logout').onclick = () => perform($('logout'),async () => { await api('logout'
 
 let markdown;
 async function drawReply(text, status, assets = {}) {
-  if (!text) return el('p', status === 'queued' || status === 'running' ? '正在回复…' : '没有文字回复。','subtle');
+  if (!text) return el('p', status === 'queued' ? '正在排队，轮到后会自动开始。' : status === 'running' ? '正在回复…' : '没有文字回复。','subtle');
   try {
     markdown ??= import('./rich.js');
     const {renderMarkdown} = await markdown;
@@ -432,9 +432,10 @@ $('chat-info').onclick = () => {
     el('p','你和其他成员共用管理员的 Codex 登录和模型额度。每个对话有独立目录，Codex 可在其中读写文件和执行命令。'),
     el('p',state.me.networkAccess ? '联网权限已开启。对话中的命令可访问公网，注意保护敏感文件。' :
       '联网权限已关闭。需要下载依赖或访问公网时，请联系管理员。'),
-    el('p','每条消息最多 12,000 字，每人最多 2 条待处理消息。图片使用 Codex 内置生图工具，画面比例为生成偏好。'),
+    el('p','工作台最多同时处理 3 个对话。同一对话按发送顺序回复，每人另可排队 2 条消息。'),
+    el('p','每条消息最多 12,000 字。图片使用 Codex 内置生图工具，画面比例为生成偏好。'),
     el('p','点「＋」选择图片和文件，也可以拖入文件或粘贴截图。每条消息可附 12 个文件，合计最多 600 MiB。发送时才会上传。'),
-    el('p','用量分析按 UTC+8 统计。共享周额度按每轮前后的变化估算，存在取整和其他设备同时使用的误差。','subtle')
+    el('p','用量分析按 UTC+8 统计。共享周额度按每轮前后的变化估算。并发时只统计各对话的 Token，不分摊共享周额度。','subtle')
   );
 };
 async function paintChat(overview, detail) {

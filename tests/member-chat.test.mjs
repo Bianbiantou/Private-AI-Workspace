@@ -10,6 +10,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {URI} from 'otpauth';
 import {createPrivateServer, loadMemberProxy} from '../private-server.mjs';
 import {memberPrompt, safeCause} from '../member-chat.mjs';
+import {AppServer} from '../app-server.mjs';
 import {generatedImage} from '../chat-images.mjs';
 import {codexWindows, migrateChat, todayStart, weeklyChange} from '../chat-usage.mjs';
 
@@ -65,7 +66,10 @@ function codexDouble() {
     interrupt: async () => release(),
     close: async () => { client.closed = true; release(); }
   };
-  return {calls, connect: async () => client};
+  return {calls, connect: async options => {
+    if (options?.networkAccess === undefined) return client;
+    return {...client, async close() { this.closed = true; release(); }};
+  }};
 }
 
 async function setup(t, connect) {
@@ -77,7 +81,7 @@ async function setup(t, connect) {
   });
   app.app.listen(0, '127.0.0.1');
   await once(app.app, 'listening');
-  return {app, base:'http://127.0.0.1:' + app.app.address().port};
+  return {app, data, base:'http://127.0.0.1:' + app.app.address().port};
 }
 
 function client(base) {
@@ -102,8 +106,8 @@ function client(base) {
   return {get:fetchApi, post, enroll, page};
 }
 
-async function until(read) {
-  for (let i = 0; i < 100; i++) {
+async function until(read, attempts = 100) {
+  for (let i = 0; i < attempts; i++) {
     if (read()) return;
     await delay(10);
   }
@@ -291,7 +295,10 @@ test('断开的子进程重新连接，不自动重发已交给 Codex 的消息'
     await session.close();
     throw new Error('Codex 连接中断，执行结果待核对。');
   };
-  const {app,base} = await setup(t,async () => ++connects === 1 ? session : second.connect());
+  const {app,base} = await setup(t,async options => {
+    if (options.networkAccess === undefined) return second.connect();
+    return ++connects === 1 ? session : second.connect(options);
+  });
   const owner = client(base);
   await owner.enroll('admin',app.accounts.setup().code);
   const created = await (await owner.post('chats')).json();
@@ -299,13 +306,18 @@ test('断开的子进程重新连接，不自动重发已交给 Codex 的消息'
   assert.equal((await owner.post('chats/send',body)).status,201);
   await app.chat.idle();
   assert.equal((await (await owner.get('chats')).json()).connection.ok,true);
-  assert.equal(connects,2);
+  assert.equal(connects,1);
   assert.equal(runs,1);
   assert.equal(second.calls.length,0);
   const history = await (await owner.get('chats/'+created.id)).json();
   assert.equal(history.messages.length,1);
   assert.equal(history.messages[0].status,'failed');
   assert.match(history.messages[0].error,/待核对/);
+  assert.equal((await owner.post('chats/send',{...body,id:randomUUID(),text:'下一条'})).status,201);
+  await app.chat.idle();
+  assert.equal(connects,2);
+  assert.equal(runs,1);
+  assert.equal(second.calls.filter(c => c.kind === 'run').length,1);
 });
 
 test('持续读取失败时限制重试、区分登录和模型错误，不把服务端原文发给成员', async t => {
@@ -361,7 +373,7 @@ test('管理员单独授予联网，拒绝伪造、跨成员影响和旧会话�
   const clients = [];
   const {app,base} = await setup(t,async options => {
     const bridge = codexDouble(), codex = await bridge.connect();
-    clients.push({options,codex,calls:bridge.calls});
+    if (options.networkAccess !== undefined) clients.push({options,codex,calls:bridge.calls});
     return codex;
   });
   const owner = client(base), member = client(base), other = client(base);
@@ -391,13 +403,13 @@ test('管理员单独授予联网，拒绝伪造、跨成员影响和旧会话�
   assert.deepEqual(board.users.filter(u=>u.networkAccess).map(u=>u.id),[alice.id]);
   await send(other,app.chat.create(bob).id,'其他人仍然离线');
   await app.chat.idle();
-  assert.equal(clients[0].calls.at(-2).networkAccess,false);
+  assert.equal(clients[1].calls[0].networkAccess,false);
   await send(member,chat,'联网续聊');
   await app.chat.idle();
-  assert.equal(clients[1].options.networkAccess,true);
-  assert.equal(clients[1].calls[0].threadId,'thr-1');
-  assert.equal(clients[1].calls[0].networkAccess,true);
-  assert.equal(clients[1].codex.closed,true);
+  assert.equal(clients[2].options.networkAccess,true);
+  assert.equal(clients[2].calls[0].threadId,'thr-1');
+  assert.equal(clients[2].calls[0].networkAccess,true);
+  assert.equal(clients[2].codex.closed,true);
   const running = await send(member,chat,'HOLD 联网');
   await until(() => app.chat.db.prepare('SELECT turn_id FROM messages WHERE id=?').get(running.id)?.turn_id);
   const queued = await send(member,chat,'撤权后执行');
@@ -413,6 +425,109 @@ test('管理员单独授予联网，拒绝伪造、跨成员影响和旧会话�
   assert.equal(clients.filter(c=>c.options.networkAccess).length,2);
 });
 
+test('三个独立子进程并发，同对话顺序执行，跳过队头阻塞，空位自动补入且只取消指定任务', {timeout:30000}, async t => {
+  const workers = [];
+  const {app,base} = await setup(t,async options => {
+    const isWorker = options.networkAccess !== undefined;
+    const mode = isWorker && workers.length < 4 ? 'wait' : 'ok';
+    if (isWorker) workers.push(options.cwd);
+    return AppServer.connect({...options,command:process.execPath,args:[join(import.meta.dirname,'fixtures','app-server.mjs'),mode]});
+  });
+  const owner = client(base);
+  const user = await owner.enroll('parallel',app.accounts.setup().code);
+  const [a,b,c,d] = Array.from({length:4},()=>app.chat.create(user).id);
+  const send = async (conversationId,text) => {
+    const response = await owner.post('chats/send',{id:randomUUID(),conversationId,text,model:'test-model',effort:'medium'});
+    assert.equal(response.status,201);
+    return (await response.json()).id;
+  };
+  const read = id => app.chat.db.prepare('SELECT * FROM messages WHERE id=?').get(id);
+  const first = await send(a,'A1'), follow = await send(a,'A2');
+  const second = await send(b,'B'), third = await send(c,'C'), fourth = await send(d,'D');
+  const started = id => read(id).turn_id && read(id).status === 'running';
+  await until(()=>[first,second,third].every(started),1000);
+  assert.equal(new Set(workers).size,3);
+  assert.equal(read(follow).status,'queued');
+  assert.equal(read(fourth).status,'queued');
+  assert.equal(app.chat.quota(user).queued,2);
+  assert.equal(app.chat.quota(user).pending,5);
+  const list = (await (await owner.get('chats')).json()).conversations;
+  assert.deepEqual(list.filter(r=>r.status==='running').map(r=>r.id).sort(),[a,b,c].sort());
+  assert.deepEqual(list.filter(r=>r.status==='queued').map(r=>r.id),[d]);
+  assert.equal((await owner.post('chats/cancel',{id:second})).status,200);
+  await until(()=>started(fourth),1000);
+  assert.equal(read(second).status,'interrupted');
+  assert.ok([first,third,fourth].every(started));
+  assert.equal(read(follow).status,'queued');
+  app.chat.cancel(user.id,first);
+  await until(()=>read(follow).status==='completed',1000);
+  assert.equal(workers[0],workers[4]);
+  assert.equal(read(follow).reply,'完成');
+  assert.ok([third,fourth].every(started));
+  for (const id of [third,fourth]) app.chat.cancel(user.id,id);
+  await app.chat.idle();
+  for (const id of [first,second,third,fourth,follow]) {
+    assert.equal(read(id).week_delta,null);
+    assert.equal(read(id).status,id===follow?'completed':'interrupted');
+  }
+  assert.equal(read(third).tokens,100);
+  assert.equal(app.chat.quota(user).pending,0);
+});
+
+test('不同成员共用三个位置，撤权和停用只停止目标账号的全部相关任务', async t => {
+  const workers = [];
+  const {app,base} = await setup(t,async options => {
+    const bridge = codexDouble(), worker = await bridge.connect();
+    if (options.networkAccess !== undefined) workers.push({worker,options});
+    return worker;
+  });
+  const owner = client(base);
+  const admin = await owner.enroll('admin',app.accounts.setup().code);
+  const alice = await client(base).enroll('alice',app.accounts.invite().code);
+  const set = async enabled => assert.equal((await owner.post('admin/network',{userId:alice.id,enabled})).status,200);
+  const hold = user => app.chat.send(user,{id:randomUUID(),conversationId:app.chat.create(user).id,
+    text:'HOLD',model:'gpt-test',effort:'medium'});
+  const status = message => app.chat.db.prepare('SELECT status FROM messages WHERE id=?').get(message.id).status;
+  await set(true);
+  const [a,b,c,d,e] = await Promise.all([hold(alice),hold(admin),hold(alice),hold(alice),hold(alice)]);
+  await until(()=>workers.length===3);
+  assert.deepEqual(workers.map(w=>w.options.networkAccess),[true,false,true]);
+  assert.deepEqual([a,b,c,d,e].map(status),['running','running','running','queued','queued']);
+  await set(false);
+  await until(()=>workers.length===5);
+  assert.deepEqual([a,b,c,d,e].map(status),['interrupted','running','interrupted','running','running']);
+  assert.ok(workers.slice(3).every(w=>!w.options.networkAccess));
+  assert.equal((await owner.post('admin/disable',{userId:alice.id,disabled:true})).status,200);
+  await until(()=>[d,e].every(m=>status(m)==='interrupted'));
+  assert.equal(status(b),'running');
+  assert.equal(workers[1].worker.closed,false);
+  app.chat.cancel(admin.id,b.id);
+  await app.chat.idle();
+  assert.ok(workers.every(w=>w.worker.closed));
+});
+
+test('三个对话同时关闭后只自动恢复排队消息，不重发已运行的任务', async t => {
+  const {app,base,data} = await setup(t,async () => codexDouble().connect());
+  const user = await client(base).enroll('admin',app.accounts.setup().code);
+  for (let i=0;i<5;i++) {
+    await app.chat.send(user,{id:randomUUID(),conversationId:app.chat.create(user).id,
+      text:i<3?'HOLD '+i:'恢复 '+i,model:'gpt-test',effort:'medium'});
+  }
+  await until(()=>app.chat.db.prepare('SELECT count(turn_id) AS n FROM messages').get().n===3);
+  assert.equal(app.chat.quota(user).queued,2);
+  await app.close();
+  const bridge = codexDouble();
+  const second = createPrivateServer({data,connect:bridge.connect,runner:{status:{ready:false}}});
+  try {
+    second.app.listen(0,'127.0.0.1');
+    await once(second.app,'listening');
+    await second.chat.idle();
+    const states = second.chat.db.prepare('SELECT status FROM messages ORDER BY rowid').all().map(r=>r.status);
+    assert.deepEqual(states,['interrupted','interrupted','interrupted','completed','completed']);
+    assert.deepEqual(bridge.calls.filter(c=>c.kind==='run').map(c=>c.text).sort(),[memberPrompt('恢复 3'),memberPrompt('恢复 4')]);
+  } finally { await second.close(); }
+});
+
 test('队列满时拒绝新消息，停用账号会停止正在进行的对话', async t => {
   const bridge = codexDouble();
   const {app, base} = await setup(t, bridge.connect);
@@ -424,12 +539,15 @@ test('队列满时拒绝新消息，停用账号会停止正在进行的对话',
   await until(() => app.chat.db.prepare('SELECT turn_id FROM messages WHERE id=?').get(running.id)?.turn_id);
   const queued = await (await member.post('chats/send', {id:randomUUID(), conversationId:created.id, text:'稍后', model:'gpt-test', effort:'medium'})).json();
   assert.equal(queued.status, 'queued');
-  assert.equal((await member.post('chats/send', {id:randomUUID(), conversationId:created.id, text:'第三条', model:'gpt-test', effort:'medium'})).status, 429);
+  const next = await member.post('chats/send', {id:randomUUID(), conversationId:created.id, text:'第三条', model:'gpt-test', effort:'medium'});
+  assert.equal(next.status,201);
+  assert.equal((await member.post('chats/send', {id:randomUUID(), conversationId:created.id, text:'第四条', model:'gpt-test', effort:'medium'})).status, 429);
   assert.equal((await member.post('chats/cancel', {id:queued.id})).status, 200);
   assert.equal((await owner.post('admin/disable', {userId:user.id, disabled:true})).status, 200);
   await app.chat.idle();
   assert.equal(app.chat.db.prepare('SELECT status FROM messages WHERE id=?').get(running.id).status, 'interrupted');
   assert.equal(app.chat.db.prepare('SELECT status FROM messages WHERE id=?').get(queued.id).status, 'cancelled');
+  assert.equal(app.chat.db.prepare('SELECT status FROM messages WHERE id=?').get((await next.json()).id).status,'cancelled');
   assert.equal((await member.get('chats')).status, 401);
 });
 

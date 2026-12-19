@@ -370,6 +370,7 @@ export function createPrivateServer({data = join(root,'data','private'), runner 
     }
   });
   const app = listener(false);
+  app.once('listening',() => chat.wake());
   const tailnet = tailnetOrigin ? listener(true) : null;
   async function close() {
     if (closing) return;

@@ -14,7 +14,8 @@ const root = mkdtempSync(join(homedir(),'.paw-network-'));
 const cwd = join(root,'work');
 const home = join(root,'codex');
 const run = promisify(execFile);
-let reached = false, client;
+let reached = false;
+const clients = [];
 const local = createServer((req,res) => { reached = true; res.end('probe'); });
 const marker = status => console.log('PAW_NETWORK ' + status);
 const toml = value => typeof value === 'object'
@@ -28,9 +29,20 @@ try {
   const proxy = configuredProxy();
   if (proxy) process.env.PAW_CODEX_PROXY = proxy;
   marker(proxy ? 'managed-upstream' : 'managed-direct');
-  client = await AppServer.connect({cwd,networkAccess:true});
-  await client.thread({cwd,writable:true,networkAccess:true,model:'gpt-5.4'});
-  await client.close();
+  // Use one temporary Codex home like the shared deployment. Initialize it
+  // once before starting all three workspace threads at the same time.
+  const roots = [cwd,join(root,'second'),join(root,'third')];
+  for (const dir of roots) {
+    if (dir !== cwd) mkdirSync(dir);
+    clients.push(await AppServer.connect({cwd:dir,networkAccess:true}));
+  }
+  const threads = await Promise.all(clients.map((client,i) =>
+    client.thread({cwd:roots[i],writable:true,networkAccess:true,model:'gpt-5.4'})));
+  if (new Set(threads.map(t=>t.id)).size !== 3 || threads.some((t,i)=>t.cwd !== roots[i])) {
+    throw new Error('并发对话编号或工作目录异常。');
+  }
+  marker('concurrency-3-ok');
+  await Promise.all(clients.map(c=>c.close()));
   marker('profile-ok');
   const config = publicNetworkConfig(cwd);
   writeFileSync(join(home,'config.toml'),Object.entries(config).map(([k,v])=>k+' = '+toml(v)).join('\n'));
@@ -62,6 +74,6 @@ try {
   process.exitCode = 1;
 } finally {
   local.close();
-  await client?.close();
+  await Promise.all(clients.map(c=>c.close()));
   rmSync(root,{recursive:true,force:true});
 }

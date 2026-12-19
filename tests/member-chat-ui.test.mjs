@@ -30,7 +30,7 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
   const quota = {today:1,queue:2};
   const model = {id:'example',name:'测试模型',efforts:['low','high'],defaultEffort:'high'};
   const astra = {id:'gpt-6.3-astra',name:'GPT-6.3-Astra',efforts:['medium','ultra','persistent'],defaultEffort:'medium'};
-  const conversations = [{id:'old',title:'旧对话'}];
+  const conversations = [{id:'old',title:'旧对话',status:'running'}];
   const article = {id:'chat/article',name:'海边观鸟.md',size:1063,preview:'markdown'};
   const note = {id:'chat/note',name:'笔记.txt',size:100,preview:'text'};
   const assets = {'./海边观鸟.md':article,'笔记.txt':note};
@@ -81,6 +81,13 @@ test('成员聊天抽屉、分对话草稿、发送重试与工作台切换', as
   assert.ok($('#admin-tab').hidden);
   assert.ok($('#server-check').hidden);
   assert.ok($('#phone-guide').hidden);
+  assert.equal($('#chat-list small[data-status=running]').textContent,'处理中');
+  conversations[0].status = 'queued';
+  await $('#chat-reconnect').onclick();
+  assert.equal($('#chat-list small[data-status=queued]').textContent,'排队中');
+  conversations[0].status = null;
+  await $('#chat-reconnect').onclick();
+  assert.equal($('#chat-list small[data-status]'),null);
   const input = $('#chat-input');
   assert.ok($('#chat-send').disabled);
   $('#quick-new').click();
