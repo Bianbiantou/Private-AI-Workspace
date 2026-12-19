@@ -11,13 +11,16 @@ const publicProfile = 'paw-public';
 
 // The proxy is part of the command sandbox. A plain network_access=true
 // would also expose loopback, private services and the host's proxy.
-export function publicNetworkConfig(cwd) {
+export function publicNetworkConfig(cwd, env = process.env) {
+  // Only chain to the operator's validated PAW proxy. The managed proxy
+  // continues to enforce destination policy before forwarding requests.
+  const upstream = Boolean(codexEnvironment(env).PAW_CODEX_PROXY);
   const nodeRoot = dirname(dirname(realpathSync(process.execPath)));
   const filesystem = {':minimal':'read',':workspace_roots':{'.':'write','.codex':'read','.agents':'read'}};
   // The per-user Debian install keeps Node/npm outside the system toolchain.
   if (nodeRoot.startsWith(join(homedir(),'.local','share','paw') + '/node-v')) filesystem[nodeRoot] = 'read';
   const network = {enabled:true, mode:'full', proxy_url:'http://127.0.0.1:0',
-    enable_socks5:false, enable_socks5_udp:false, allow_local_binding:false, allow_upstream_proxy:false,
+    enable_socks5:false, enable_socks5_udp:false, allow_local_binding:false, allow_upstream_proxy:upstream,
     dangerously_allow_non_loopback_proxy:false, dangerously_allow_all_unix_sockets:false,
     domains:{'*':'allow',localhost:'deny','**.localhost':'deny','**.local':'deny','**.ts.net':'deny'}};
   return {
@@ -31,14 +34,19 @@ export function publicNetworkConfig(cwd) {
 }
 
 // Only the server operator can opt in. No proxy URLs from browser requests.
-export function codexEnvironment(env) {
+export function codexEnvironment(env, managed = false) {
   const proxy = env.PAW_CODEX_PROXY;
   if (!proxy) return env;
   const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(proxy);
   if (!match || Number(match[1]) > 65535) throw new Error('PAW_CODEX_PROXY 仅接受 http://127.0.0.1:端口。');
   const local = 'localhost,127.0.0.1,::1';
-  return {...env, HTTP_PROXY: proxy, HTTPS_PROXY: proxy, http_proxy: proxy, https_proxy: proxy,
+  const result = {...env, HTTP_PROXY: proxy, HTTPS_PROXY: proxy, http_proxy: proxy, https_proxy: proxy,
     NO_PROXY: local, no_proxy: local};
+  if (managed) {
+    delete result.ALL_PROXY;
+    delete result.all_proxy;
+  }
+  return result;
 }
 
 // Free-form server messages can include URLs, account details or command output.
@@ -100,7 +108,7 @@ export class AppServer {
     this.#networkAccess = networkAccess === true;
     this.rpcTimeout = rpcTimeout;
     const child = this.#child = spawn(command, args, {
-      cwd, env: codexEnvironment(process.env), windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+      cwd, env: codexEnvironment(process.env,this.#networkAccess), windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
       detached: this.#networkAccess && process.platform === 'linux'
     });
     this.exited = new Promise(resolve => child.once('close', resolve));

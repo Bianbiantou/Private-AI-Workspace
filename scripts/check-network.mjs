@@ -6,7 +6,8 @@ import {createServer} from 'node:http';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
-import {AppServer, publicNetworkConfig} from '../app-server.mjs';
+import {AppServer, codexEnvironment, publicNetworkConfig} from '../app-server.mjs';
+import {configuredProxy} from './check-tailnet.mjs';
 
 if (process.platform !== 'linux' || process.getuid() === 0) throw new Error('请在 Debian 普通用户下运行。');
 const root = mkdtempSync(join(homedir(),'.paw-network-'));
@@ -24,6 +25,9 @@ try {
   mkdirSync(home);
   writeFileSync(join(root,'outside'),'test');
   process.env.CODEX_HOME = home;
+  const proxy = configuredProxy();
+  if (proxy) process.env.PAW_CODEX_PROXY = proxy;
+  marker(proxy ? 'managed-upstream' : 'managed-direct');
   client = await AppServer.connect({cwd,networkAccess:true});
   await client.thread({cwd,writable:true,networkAccess:true,model:'gpt-5.4'});
   await client.close();
@@ -44,15 +48,14 @@ try {
     git --version >/dev/null || exit 36
     curl -s --max-time 3 -o /dev/null --noproxy '*' '${target}' && exit 33
     curl -s --max-time 3 -o /dev/null '${target}' || true
-    curl -fsS --max-time 12 -o /dev/null https://registry.npmjs.org/-/ping && echo npm-ok || echo npm-unreachable
-    curl -fsS --max-time 12 -o /dev/null https://github.com/ && echo github-ok || echo github-unreachable
+    npm ping --registry=https://registry.npmjs.org/ --fetch-retries=0 --fetch-timeout=15000 >/dev/null && echo npm-ok || echo npm-error-$?
+    curl -fsS --max-time 15 -o /dev/null https://github.com/ && echo github-ok || echo github-error-$?
+    GIT_TERMINAL_PROMPT=0 timeout 15 git ls-remote --exit-code https://github.com/octocat/Hello-World.git HEAD >/dev/null && echo git-ok || echo git-error-$?
   `;
-  const {stdout} = await run('codex',['sandbox','--','/bin/sh','-c',script],{cwd,timeout:45_000});
+  const {stdout} = await run('codex',['sandbox','--','/bin/sh','-c',script],{cwd,timeout:60_000,env:codexEnvironment(process.env,true)});
   if (reached) throw new Error('本机测试端口不应收到来自沙箱的请求。');
   marker('isolation-ok');
-  for (const destination of ['npm','github']) {
-    marker(destination + (stdout.includes(destination+'-ok') ? '-ok' : '-unreachable'));
-  }
+  for (const line of stdout.split('\n')) if (/^(npm|github|git)-(ok|error-\d+)$/.test(line)) marker(line);
 } catch (error) {
   marker('failed-' + (error.rpcCode ?? error.code ?? 'policy'));
   console.error(error.stderr?.slice(-1000) || error.message);

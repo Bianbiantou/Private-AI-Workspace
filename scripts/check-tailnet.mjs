@@ -108,7 +108,7 @@ export function serverDiagnostics(origin,inspect = inspectServer) {
   };
 }
 
-function configuredProxy() {
+export function configuredProxy() {
   if (process.env.PAW_CODEX_PROXY !== undefined) return process.env.PAW_CODEX_PROXY;
   try {
     const file = join(homedir(),'.config/private-ai-workspace/service.env');

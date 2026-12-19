@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
-import {AppServer, codexEnvironment, failureReason} from '../app-server.mjs';
+import {AppServer, codexEnvironment, publicNetworkConfig, failureReason} from '../app-server.mjs';
 
 const program = join(import.meta.dirname, 'fixtures/app-server.mjs');
 const options = (mode, extra) => ({command: process.execPath, args: [program, mode], ...extra});
@@ -112,6 +112,19 @@ test('仅接受显式设置的本机代理，保留主服务环境', () => {
   for (const value of ['http://127.0.0.1:7890@remote.test','http://host:8080','http://127.0.0.1:65536','http://127.0.0.1:0']) {
     assert.throws(() => codexEnvironment({PAW_CODEX_PROXY:value}), /PAW_CODEX_PROXY/);
   }
+});
+
+test('联网沙箱仅跟随服务器配置的 PAW 回环代理，不能注入其他代理或开启内网', () => {
+  const rules = env => publicNetworkConfig(process.cwd(),env).permissions['paw-public'].network;
+  assert.equal(rules({HTTPS_PROXY:'http://example.org'}).allow_upstream_proxy,false);
+  assert.throws(() => rules({PAW_CODEX_PROXY:'http://10.0.0.1:1234'}),/PAW_CODEX_PROXY/);
+  const env = {PAW_CODEX_PROXY:'http://127.0.0.1:7890',ALL_PROXY:'http://example.org'};
+  assert.equal(rules(env).allow_upstream_proxy,true);
+  assert.equal(rules(env).allow_local_binding,false);
+  assert.equal(codexEnvironment(env,true).ALL_PROXY,undefined);
+  assert.equal(codexEnvironment(env).ALL_PROXY,env.ALL_PROXY);
+  assert.equal(codexEnvironment(env).HTTPS_PROXY,env.PAW_CODEX_PROXY);
+  assert.ok(!JSON.stringify(publicNetworkConfig(process.cwd(),env)).includes('7890'));
 });
 
 test('过滤其他轮次或异常的 Token 统计事件', async t => {

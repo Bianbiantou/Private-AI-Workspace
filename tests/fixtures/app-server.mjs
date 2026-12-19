@@ -55,7 +55,7 @@ for await (const line of createInterface({input: process.stdin})) {
       assert.equal(p.config.features.network_proxy,true);
       assert.equal(rules.network.enabled,true);
       assert.equal(rules.network.allow_local_binding,false);
-      assert.equal(rules.network.allow_upstream_proxy,false);
+      assert.equal(rules.network.allow_upstream_proxy,!!process.env.PAW_CODEX_PROXY);
       assert.equal(rules.network.domains['*'],'allow');
       assert.equal(rules.filesystem[':minimal'],'read');
       assert.equal(rules.filesystem[':workspace_roots']['.'],'write');
